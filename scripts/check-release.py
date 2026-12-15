@@ -19,7 +19,7 @@ def request(path: str) -> Any:
 
 def revision(tag: str) -> int:
     # First builds of future stable versions start at revision 1.
-    return {"release-5.3.1": 3}.get(tag, 1)
+    return {"release-5.3.1": 4}.get(tag, 1)
 
 
 def custom_tag(tag: str) -> str:

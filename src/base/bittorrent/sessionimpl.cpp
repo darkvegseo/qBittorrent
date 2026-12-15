@@ -1721,16 +1721,20 @@ void SessionImpl::processNextResumeData(ResumeSessionContext *context)
     resumeData.ltAddTorrentParams.storage = customStorageConstructor;
 #endif
 
-    // A stopped or incomplete torrent may need to discover files on resume.
-    // Bypassing the disk check would make libtorrent trust an empty piece map.
+    // Defer file discovery for stopped imports without a piece map. TorrentImpl
+    // checks them on first start. Completion dates are not evidence of pieces.
     auto &startupParams = resumeData.ltAddTorrentParams;
-    if (Preferences::instance()->skipHashCheckOnStartup() && !resumeData.stopped
+    if (Preferences::instance()->skipHashCheckOnStartup()
         && startupParams.ti && startupParams.ti->is_valid()
-        && !startupParams.have_pieces.empty()
-        && (startupParams.have_pieces.size() == startupParams.ti->num_pieces())
-        && startupParams.have_pieces.all_set() && startupParams.unfinished_pieces.empty())
+        && startupParams.unfinished_pieces.empty())
     {
-        startupParams.flags |= lt::torrent_flags::no_verify_files;
+        const bool deferDiscovery = resumeData.stopped && startupParams.have_pieces.empty()
+                && !(startupParams.flags & lt::torrent_flags::seed_mode);
+        const bool complete = !resumeData.stopped && !startupParams.have_pieces.empty()
+                && (startupParams.have_pieces.size() == startupParams.ti->num_pieces())
+                && startupParams.have_pieces.all_set();
+        if (deferDiscovery || complete)
+            startupParams.flags |= lt::torrent_flags::no_verify_files;
     }
 
     qDebug() << "Starting up torrent" << torrentID.toString() << "...";

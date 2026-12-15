@@ -1,26 +1,106 @@
 diff --git a/src/base/bittorrent/sessionimpl.cpp b/src/base/bittorrent/sessionimpl.cpp
-index a20368730..e2372acfe 100644
+index a20368730..8156b09f8 100644
 --- a/src/base/bittorrent/sessionimpl.cpp
 +++ b/src/base/bittorrent/sessionimpl.cpp
-@@ -1721,6 +1721,18 @@ void SessionImpl::processNextResumeData(ResumeSessionContext *context)
+@@ -1721,6 +1721,22 @@ void SessionImpl::processNextResumeData(ResumeSessionContext *context)
      resumeData.ltAddTorrentParams.storage = customStorageConstructor;
  #endif
 
-+    // A stopped or incomplete torrent may need to discover files on resume.
-+    // Bypassing the disk check would make libtorrent trust an empty piece map.
++    // Defer file discovery for stopped imports without a piece map. TorrentImpl
++    // checks them on first start. Completion dates are not evidence of pieces.
 +    auto &startupParams = resumeData.ltAddTorrentParams;
-+    if (Preferences::instance()->skipHashCheckOnStartup() && !resumeData.stopped
++    if (Preferences::instance()->skipHashCheckOnStartup()
 +        && startupParams.ti && startupParams.ti->is_valid()
-+        && !startupParams.have_pieces.empty()
-+        && (startupParams.have_pieces.size() == startupParams.ti->num_pieces())
-+        && startupParams.have_pieces.all_set() && startupParams.unfinished_pieces.empty())
++        && startupParams.unfinished_pieces.empty())
 +    {
-+        startupParams.flags |= lt::torrent_flags::no_verify_files;
++        const bool deferDiscovery = resumeData.stopped && startupParams.have_pieces.empty()
++                && !(startupParams.flags & lt::torrent_flags::seed_mode);
++        const bool complete = !resumeData.stopped && !startupParams.have_pieces.empty()
++                && (startupParams.have_pieces.size() == startupParams.ti->num_pieces())
++                && startupParams.have_pieces.all_set();
++        if (deferDiscovery || complete)
++            startupParams.flags |= lt::torrent_flags::no_verify_files;
 +    }
 +
      qDebug() << "Starting up torrent" << torrentID.toString() << "...";
      m_nativeSession->async_add_torrent(resumeData.ltAddTorrentParams);
      m_addTorrentAlertHandlers.append([this, resumeData = std::move(resumeData)](const lt::add_torrent_alert *alert) mutable
+diff --git a/src/base/bittorrent/torrentimpl.cpp b/src/base/bittorrent/torrentimpl.cpp
+index 6361a4bdc..fcbb76242 100644
+--- a/src/base/bittorrent/torrentimpl.cpp
++++ b/src/base/bittorrent/torrentimpl.cpp
+@@ -330,6 +330,11 @@ TorrentImpl::TorrentImpl(SessionImpl *session, const lt::torrent_handle &nativeH
+     , m_downloadLimit {cleanLimitValue(m_ltAddTorrentParams.download_limit)}
+     , m_uploadLimit {cleanLimitValue(m_ltAddTorrentParams.upload_limit)}
+ {
++    m_fileDiscoveryPending = m_isStopped && m_ltAddTorrentParams.have_pieces.empty()
++            && (m_ltAddTorrentParams.flags & lt::torrent_flags::no_verify_files);
++    // The bypass applies to the initial add only, never to a later reload.
++    m_ltAddTorrentParams.flags &= ~lt::torrent_flags::no_verify_files;
++
+     if (m_ltAddTorrentParams.ti)
+     {
+ #if LIBTORRENT_VERSION_NUM >= 20100
+@@ -1713,6 +1718,7 @@ void TorrentImpl::forceRecheck()
+     if (!hasMetadata())
+         return;
+
++    m_fileDiscoveryPending = false;
+     m_nativeHandle.force_recheck();
+
+     // We have to force update the cached state, otherwise someone will be able to get
+@@ -2052,6 +2058,11 @@ void TorrentImpl::start(const TorrentOperatingMode mode)
+     if (m_isStopped)
+     {
+         m_isStopped = false;
++        // Check before allowing auto-management or a forced download. The
++        // native handle is still paused, but forceRecheck() won't call start().
++        if (m_fileDiscoveryPending)
++            forceRecheck();
++
+         deferredRequestResumeData();
+         m_session->handleTorrentStarted(this);
+     }
+@@ -2148,6 +2159,10 @@ void TorrentImpl::handleMoveStorageJobFinished(const Path &path, const MoveStora
+
+ void TorrentImpl::handleTorrentChecked()
+ {
++    // A bypassed initial disk check tells us nothing about the existing files.
++    if (m_fileDiscoveryPending)
++        return;
++
+     if (!hasMetadata())
+     {
+         // The torrent is checked due to metadata received, but we should not process
+@@ -2298,7 +2313,7 @@ void TorrentImpl::prepareResumeData(lt::add_torrent_params params)
+         //   1. when it was requested at a time when the initial resume data has not yet been checked,
+         //   2. when initial resume data was rejected
+         // We should preserve the initial "progress" in such cases.
+-        const bool needPreserveProgress = m_hasMissingFiles
++        const bool needPreserveProgress = m_fileDiscoveryPending || m_hasMissingFiles
+                 || (!m_ltAddTorrentParams.have_pieces.empty() && params.have_pieces.empty());
+         const bool preserveSeedMode = !m_hasMissingFiles && !hasMetadata()
+                 && (m_ltAddTorrentParams.flags & lt::torrent_flags::seed_mode);
+@@ -2326,6 +2341,7 @@ void TorrentImpl::prepareResumeData(lt::add_torrent_params params)
+
+     // We shouldn't save upload_mode flag to allow torrent operate normally on next run
+     m_ltAddTorrentParams.flags &= ~lt::torrent_flags::upload_mode;
++    m_ltAddTorrentParams.flags &= ~lt::torrent_flags::no_verify_files;
+
+     LoadTorrentParams resumeData
+     {
+diff --git a/src/base/bittorrent/torrentimpl.h b/src/base/bittorrent/torrentimpl.h
+index 39b201e00..693d634a6 100644
+--- a/src/base/bittorrent/torrentimpl.h
++++ b/src/base/bittorrent/torrentimpl.h
+@@ -384,6 +384,7 @@ namespace BitTorrent
+         SSLParameters m_sslParams;
+
+         bool m_unchecked = false;
++        bool m_fileDiscoveryPending = false;
+
+         mutable lt::add_torrent_params m_ltAddTorrentParams;
+
 diff --git a/src/base/net/downloadmanager.cpp b/src/base/net/downloadmanager.cpp
 index cf48915ae..1f02b192c 100644
 --- a/src/base/net/downloadmanager.cpp
@@ -174,7 +254,7 @@ index 000000000..a01667ec1
 +{
 +    using Version = Utils::Version<4, 3>;
 +    // Stamped by prepare-build.py for each upstream tag.
-+    inline constexpr int BUILD_REVISION = 3;
++    inline constexpr int BUILD_REVISION = 4;
 +    inline constexpr qint64 MAX_SIZE = 128 * 1024 * 1024;
 +
 +    struct Installer

@@ -47,20 +47,31 @@ Accepted=true
     hashes: list[str] = []
     path = string(payload.as_posix().encode())
     for name, pieces, size in (("moved", b"", 4), ("partial", b"\1\1\0\0", 2),
-                               ("complete", b"\1" * 4, 4), ("stale", bytes(4), 4)):
+                               ("complete", b"\1" * 4, 4), ("stale", bytes(4), 4),
+                               ("selected", b"\1\1\0\0", 2), ("imported", b"", 2)):
         data = os.urandom(65536)
-        (payload / name).write_bytes(data[:size * 16384])
+        target = payload / name
+        layout = b"6:lengthi65536e"
+        priorities = b""
+        if name in ("selected", "imported"):
+            target.mkdir()
+            target /= "wanted"
+            layout = (b"5:filesld6:lengthi32768e4:pathl6:wantedee"
+                      b"d6:lengthi32768e4:pathl7:skippedeee")
+            priorities = b"13:file_priorityli1ei0ee"
+        target.write_bytes(data[:size * 16384])
         # BitTorrent v1 mandates SHA-1 for piece and info hashes.
         digests = b"".join(hashlib.sha1(data[i:i + 16384], usedforsecurity=False).digest()
                            for i in range(0, len(data), 16384))
-        info = (b"d6:lengthi65536e4:name" + string(name.encode())
+        info = (b"d" + layout + b"4:name" + string(name.encode())
                 + b"12:piece lengthi16384e6:pieces" + string(digests) + b"7:privatei1ee")
         digest = hashlib.sha1(info, usedforsecurity=False).digest()
         hashes.append(digest.hex())
         (backup / f"{digest.hex()}.torrent").write_bytes(b"d4:info" + info + b"e")
         paused = b"0" if name == "complete" else b"1"
         resume = (b"d12:auto_managedi0e11:file-format22:libtorrent resume file12:file-versioni1e"
-                  + b"9:info-hash" + string(digest) + b"6:pausedi" + paused + b"e6:pieces" + string(pieces)
+                  + priorities + b"9:info-hash" + string(digest) + b"6:pausedi" + paused + b"e"
+                  + (b"6:pieces" + string(pieces) if pieces else b"")
                   + b"12:qBt-savePath" + path + b"9:save_path" + path + b"e")
         (backup / f"{digest.hex()}.fastresume").write_bytes(resume)
     return hashes
@@ -110,17 +121,34 @@ def test(executable: Path, root: Path) -> None:
                 return
         raise RuntimeError(f"{stage}: {states}")
 
-    process = subprocess.Popen([str(executable), f"--profile={root}", f"--webui-port={port}",
-                                "--no-splash"], cwd=root)  # nosec B603
+    def check_selection() -> None:
+        for digest in hashes[-2:]:
+            files = json.loads(api(f"torrents/files?hash={digest}"))
+            if len(files) != 2 or files[0]["priority"] == 0 or files[1]["priority"] != 0:
+                raise RuntimeError("File selection changed")
+
+    def launch() -> subprocess.Popen[bytes]:
+        return subprocess.Popen([str(executable), f"--profile={root}", f"--webui-port={port}",
+                                 "--no-splash"], cwd=root)  # nosec B603
+
+    process = launch()
     try:
-        expected = {"complete": 1.0, "partial": 0.5}
+        expected = {"complete": 1.0, "partial": 0.5, "selected": 1.0}
+        wait_for("startup", expected)
+        check_selection()
+        api("app/shutdown", True)
+        process.wait(timeout=20)
+        process = launch()
         wait_for("startup", expected)
         api("torrents/start", True)
         expected["moved"] = 1.0
+        expected["imported"] = 1.0
         wait_for("resume", expected)
+        check_selection()
         api("torrents/recheck", True)
         expected["stale"] = 1.0
         wait_for("manual recheck", expected)
+        check_selection()
         api("app/shutdown", True)
         process.wait(timeout=20)
     finally:
