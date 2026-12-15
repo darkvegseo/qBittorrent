@@ -1,0 +1,117 @@
+from pathlib import Path
+import tempfile, hashlib, subprocess, time, sys, os, base64, json, shutil, secrets
+import requests
+exe=next(Path("app").rglob("qbittorrent.exe")).resolve()
+print(exe,hashlib.sha256(exe.read_bytes()).hexdigest())
+root=Path(tempfile.mkdtemp())
+ini=root/"qBittorrent/config/qBittorrent.ini"
+ini.parent.mkdir(parents=True)
+pwd=secrets.token_hex(18)
+salt=os.urandom(16)
+secret=":".join(base64.b64encode(x).decode() for x in (salt,hashlib.pbkdf2_hmac("sha512",pwd.encode(),salt,100000)))
+base="http://127.0.0.1:39761/api/v2/"
+session=requests.Session()
+session.trust_env=False
+session.headers.update(Referer=base)
+def api(path,**kw):
+    r=session.request("POST" if kw else "GET",base+path,timeout=4,**kw)
+    r.raise_for_status()
+    return r
+def launch(skip):
+    ini.write_text(r"""[Meta]
+MigrationVersion=12
+[WebUI]
+Enabled=true
+Address=127.0.0.1
+Port=39761
+Username=qa
+Password_PBKDF2="@ByteArray("""+secret+r""")"
+[Network]
+PortForwardingEnabled=false
+[BitTorrent]
+Session\DHTEnabled=false
+Session\PeXEnabled=false
+Session\LSDEnabled=false
+Session\InterfaceAddress=127.0.0.1
+Session\Port=39769
+[Preferences]
+Advanced\updateCheck=false
+Advanced\SkipHashCheckOnStartup="""+str(skip).lower()+"\n")
+    session.cookies.clear()
+    global proc
+    proc=subprocess.Popen([str(exe),"--profile="+str(root),"--confirm-legal-notice"],cwd=exe.parent)
+    for i in range(60):
+        if proc.poll() is not None: raise RuntimeError(proc.returncode)
+        try:
+            api("auth/login", data=dict(username="qa",password=pwd))
+            if session.cookies: break
+            raise RuntimeError("Login failed")
+        except requests.ConnectionError: time.sleep(.5)
+    else: raise RuntimeError("webui unavailable")
+    version=api("app/buildInfo").json()["libtorrent"]
+    print("launch",skip,version,api("app/version").text,flush=True)
+    assert version.startswith(sys.argv[1])
+def stop():
+    api("app/shutdown",data={})
+    proc.wait(25)
+def state():
+    tor=api("torrents/info").json()
+    if not tor: return None
+    assert len(tor)==1 and tor[0]["hash"]==infohash
+    return (tor[0]["state"],tor[0]["progress"],tor[0]["completed"])
+def settled():
+    last=None
+    for i in range(100):
+        v=state()
+        if v!=last:
+            print("status",v,flush=True)
+            last=v
+        if v and not v[0].startswith(("checking","moving")) and i>10: return v
+        time.sleep(.2)
+    raise RuntimeError("timeout")
+def bs(b):return str(len(b)).encode()+b":"+b
+block=b"Q"*16384
+content=block*512
+info=b"d6:lengthi8388608e4:name10:sample.bin12:piece lengthi16384e6:pieces"+bs(hashlib.sha1(block).digest()*512)+b"7:privatei1ee"
+infohash=hashlib.sha1(info).hexdigest()
+metainfo=b"d4:info"+info+b"e"
+data=root/"payload"
+data.mkdir()
+file=data/"sample.bin"
+file.write_bytes(content)
+proc=None
+try:
+    launch(False)
+    assert not api("torrents/info").json()
+    print(api("torrents/add",files={"torrents":("test.torrent",metainfo,"application/x-bittorrent")},data=dict(savepath=str(data),stopped="true")).text)
+    time.sleep(2)
+    api("torrents/recheck",data={"hashes":infohash})
+    assert settled()[1]==1
+    stop()
+    backup=root/"clean"
+    shutil.copytree(root/"qBittorrent",backup)
+    for skip in [True,False]:
+        if not skip:
+            (root/"qBittorrent").rename(root/"previous")
+            shutil.copytree(backup,root/"qBittorrent")
+        file.write_bytes(content[:len(content)//2])
+        launch(skip)
+        before=settled()
+        print("startup",skip,before)
+        if skip:
+            api("torrents/recheck",data={"hashes":infohash})
+            detected=settled()
+            print("manual recheck",detected)
+            assert detected[1]<1
+            file.write_bytes(content)
+            api("torrents/recheck",data={"hashes":infohash})
+            assert settled()[1]==1
+            print("restored file verified")
+            skipped=before
+        stop()
+    assert skipped[1]==1 and before[1]<1
+    print("PASS startup control + skip + forced recheck + restoration")
+finally:
+    if proc and proc.poll() is None: proc.terminate();proc.wait()
+    for path in root.glob("qBittorrent/data/logs/*.log"):
+        print(path.read_text(encoding="utf-8",errors="replace")[-1700:])

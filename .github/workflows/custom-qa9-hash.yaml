@@ -1,0 +1,31 @@
+name: Test installers from run 9
+on:
+  push:
+    branches: [custom-qa9-hash]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  verify:
+    runs-on: windows-latest
+    timeout-minutes: 8
+    strategy:
+      fail-fast: false
+      matrix:
+        version: ['1.2.20','2.0.15','2.1.2']
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: qa
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 49549516348
+          name: installer-${{ matrix.version }}
+          path: pkg
+      - run: |
+          7z x -y -oapp pkg/*.exe
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -m pip install requests
+          python -X utf8 -u qa/hash.in ${{ matrix.version }}
