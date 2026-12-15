@@ -5,7 +5,7 @@ index a20368730..a8ced2239 100644
 @@ -1721,6 +1721,12 @@ void SessionImpl::processNextResumeData(ResumeSessionContext *context)
      resumeData.ltAddTorrentParams.storage = customStorageConstructor;
  #endif
- 
+
 +            // Skip automatic file verification on startup if enabled.
 +    if (Preferences::instance()->skipHashCheckOnStartup())
 +        resumeData.ltAddTorrentParams.flags |= lt::torrent_flags::no_verify_files;
@@ -20,7 +20,7 @@ index 257de5450..7698f71a5 100644
 --- a/src/base/preferences.cpp
 +++ b/src/base/preferences.cpp
 @@ -1399,7 +1399,18 @@ void Preferences::recheckTorrentsOnCompletion(const bool recheck)
- 
+
      setValue(u"Preferences/Advanced/RecheckOnCompletion"_s, recheck);
  }
 +bool Preferences::skipHashCheckOnStartup() const
@@ -32,7 +32,7 @@ index 257de5450..7698f71a5 100644
 +{
 +    if (enabled == skipHashCheckOnStartup())
 +        return;
- 
+
 +    setValue(u"Preferences/Advanced/SkipHashCheckOnStartup"_s, enabled);
 +}
  bool Preferences::resolvePeerCountries() const
@@ -94,8 +94,273 @@ index 0cc420205..0d4a2b602 100644
      QComboBox m_comboBoxInterface, m_comboBoxInterfaceAddress, m_comboBoxDiskIOReadMode, m_comboBoxDiskIOWriteMode, m_comboBoxUtpMixedMode, m_comboBoxChokingAlgorithm,
                m_comboBoxSeedChokingAlgorithm, m_comboBoxResumeDataStorage, m_comboBoxTorrentContentRemoveOption;
      QLineEdit m_lineEditAppInstanceName, m_lineEditAnnounceIP, m_lineEditDHTBootstrapNodes, m_lineEditWebTorrentSTUNServer;
+diff --git a/src/gui/customupdate.h b/src/gui/customupdate.h
+new file mode 100644
+index 000000000..2b09cd7b4
+--- /dev/null
++++ b/src/gui/customupdate.h
+@@ -0,0 +1,80 @@
++/* SPDX-License-Identifier: GPL-2.0-or-later */
++
++#pragma once
++
++#include <QCryptographicHash>
++#include <QJsonArray>
++#include <QJsonObject>
++#include <QRegularExpression>
++
++#include "base/global.h"
++#include "base/utils/version.h"
++
++namespace CustomUpdate
++{
++    using Version = Utils::Version<4, 3>;
++    inline constexpr qint64 MAX_SIZE = 128 * 1024 * 1024;
++
++    struct Installer
++    {
++        Version version;
++        QString name;
++        QString url;
++        QByteArray sha256;
++        qint64 size = 0;
++        bool error = false;
++
++        bool verified(const QByteArray &data) const
++        {
++            return (size > 0) && (data.size() == size) && data.startsWith("MZ")
++                && (QCryptographicHash::hash(data, QCryptographicHash::Sha256).toHex() == sha256);
++        }
++    };
++
++    inline Installer select(const QJsonArray &releases, const Version &current, const QString &libtorrent)
++    {
++        static const QRegularExpression tagPattern {uR"(\Acustom-release-([0-9]+\.[0-9]+\.[0-9]+)\z)"_s};
++        static const QRegularExpression hashPattern {uR"(\Asha256:[0-9a-f]{64}\z)"_s};
++        Version newest;
++        QJsonArray assets;
++        for (const auto &entry : releases)
++        {
++            const QJsonObject release = entry.toObject();
++            if (release.value(u"draft").toBool(true) || release.value(u"prerelease").toBool(true))
++                continue;
++            const auto match = tagPattern.match(release.value(u"tag_name").toString());
++            if (!match.hasMatch())
++                continue;
++            const Version version {match.captured(1)};
++            if (version.isValid() && (version > newest) && (version.toString() == match.captured(1)))
++            {
++                newest = version;
++                assets = release.value(u"assets").toArray();
++            }
++        }
++
++        Installer result;
++        result.error = !newest.isValid();
++        if (newest <= current)
++            return result;
++
++        result.error = true;
++        const QString name = u"qBittorrent-%1-custom-x64-libtorrent-%2-setup.exe"_s.arg(newest.toString(), libtorrent);
++        const QString url = u"https://github.com/darkvegseo/qBittorrent/releases/download/custom-release-%1/%2"_s
++            .arg(newest.toString(), name);
++        for (const auto &entry : assets)
++        {
++            const QJsonObject asset = entry.toObject();
++            if (asset.value(u"name").toString() != name)
++                continue;
++            const QString digest = asset.value(u"digest").toString();
++            const qint64 size = asset.value(u"size").toInteger();
++            if ((asset.value(u"state").toString() != u"uploaded")
++                || (asset.value(u"browser_download_url").toString() != url)
++                || (size <= 0) || (size > MAX_SIZE) || !hashPattern.match(digest).hasMatch())
++                return result;
++            return {newest, name, url, digest.mid(7).toLatin1(), size, false};
++        }
++        return result;
++    }
++}
+diff --git a/src/gui/mainwindow.cpp b/src/gui/mainwindow.cpp
+index f78787ee5..9f4c1da6d 100644
+--- a/src/gui/mainwindow.cpp
++++ b/src/gui/mainwindow.cpp
+@@ -1718,9 +1718,14 @@ void MainWindow::handleUpdateCheckFinished(ProgramUpdater *updater, const bool i
+     const ProgramUpdater::Version newVersion = updater->getNewVersion();
+     if (newVersion.isValid())
+     {
++#ifdef Q_OS_WIN
++        const QString changelog = u"https://github.com/darkvegseo/qBittorrent/releases/tag/custom-release-"_s + newVersion.toString();
++#else
++        const QString changelog = u"https://www.qbittorrent.org/news"_s;
++#endif
+         const QString msg {tr("A new version is available.") + u"<br/>"
+             + tr("Do you want to download %1?").arg(newVersion.toString()) + u"<br/><br/>"
+-            + u"<a href=\"https://www.qbittorrent.org/news\">%1</a>"_s.arg(tr("Open changelog..."))};
++            + u"<a href=\"%1\">%2</a>"_s.arg(changelog, tr("Open changelog..."))};
+         auto *msgBox = new QMessageBox {QMessageBox::Question, tr("qBittorrent Update Available"), msg
+             , (QMessageBox::Yes | QMessageBox::No), this};
+         msgBox->setAttribute(Qt::WA_DeleteOnClose);
+@@ -1742,7 +1747,7 @@ void MainWindow::handleUpdateCheckFinished(ProgramUpdater *updater, const bool i
+         if (invokedByUser)
+         {
+             auto *msgBox = new QMessageBox {QMessageBox::Information, u"qBittorrent"_s
+-                , tr("No updates available.\nYou are already using the latest version.")
++                , (updater->checkError().isEmpty() ? tr("No updates available.\nYou are already using the latest version.") : updater->checkError())
+                 , QMessageBox::Ok, this};
+             msgBox->setAttribute(Qt::WA_DeleteOnClose);
+             msgBox->setWindowModality(Qt::NonModal);
+diff --git a/src/gui/programupdater.cpp b/src/gui/programupdater.cpp
+index bc193d422..1d7a089d4 100644
+--- a/src/gui/programupdater.cpp
++++ b/src/gui/programupdater.cpp
+@@ -48,6 +48,97 @@
+ #include "base/preferences.h"
+ #include "base/version.h"
+
++#ifdef Q_OS_WIN
++#include <QFileDialog>
++#include <QMessageBox>
++#include <QProgressDialog>
++#include <QSaveFile>
++#include <QStandardPaths>
++
++#include "base/utils/os.h"
++
++void ProgramUpdater::checkForUpdates()
++{
++    Net::DownloadRequest request {u"https://api.github.com/repos/darkvegseo/qBittorrent/releases?per_page=100"_s};
++    request.userAgent(u"qBittorrent-Custom-Updater"_s).limit(4 * 1024 * 1024);
++    Net::DownloadManager::instance()->download(request, Preferences::instance()->useProxyForGeneralPurposes()
++        , this, [this](const Net::DownloadResult &result)
++    {
++        const auto json = QJsonDocument::fromJson(result.data);
++        if ((result.status == Net::DownloadStatus::Success) && json.isArray())
++        {
++            const Version current {QBT_VERSION_MAJOR, QBT_VERSION_MINOR, QBT_VERSION_BUGFIX, QBT_VERSION_BUILD};
++            constexpr int ltVersion = LIBTORRENT_VERSION_NUM;
++            const QString libtorrent = Version(ltVersion / 10000, (ltVersion / 100) % 100, ltVersion % 100).toString();
++            m_installer = CustomUpdate::select(json.array(), current, libtorrent);
++        }
++        else
++        {
++            m_installer.error = true;
++        }
++        if (m_installer.error)
++            LogMsg(checkError(), Log::WARNING);
++        emit updateCheckFinished();
++    });
++}
++
++QString ProgramUpdater::checkError() const
++{
++    return m_installer.error ? tr("Could not verify a compatible Custom release on GitHub.") : QString();
++}
++
++ProgramUpdater::Version ProgramUpdater::getNewVersion() const
++{
++    return m_installer.version;
++}
++
++void ProgramUpdater::updateProgram() const
++{
++    auto *window = qobject_cast<QWidget *>(parent());
++    auto *progress = new QProgressDialog(tr("Downloading %1...").arg(m_installer.name), tr("Cancel"), 0, 0, window);
++    progress->setWindowTitle(u"qBittorrent Custom"_s);
++    progress->setWindowModality(Qt::WindowModal);
++    progress->show();
++
++    Net::DownloadRequest request {m_installer.url};
++    request.limit(m_installer.size);
++    auto *handler = Net::DownloadManager::instance()->download(request, Preferences::instance()->useProxyForGeneralPurposes());
++    connect(progress, &QProgressDialog::canceled, handler, &Net::DownloadHandler::cancel);
++    // The notification owns the check lifetime. Keep the download independent of its dismissal.
++    connect(handler, &Net::DownloadHandler::finished, progress
++        , [progress, window, installer = m_installer](const Net::DownloadResult &result)
++    {
++        progress->hide();
++        progress->deleteLater();
++        if (progress->wasCanceled())
++            return;
++        const QString title = u"qBittorrent Custom"_s;
++        if (result.status != Net::DownloadStatus::Success)
++        {
++            QMessageBox::warning(window, title, tr("Installer download failed."));
++            return;
++        }
++        if (!installer.verified(result.data))
++        {
++            QMessageBox::warning(window, title, tr("Installer SHA-256 verification failed. The file was not saved."));
++            return;
++        }
++        const QString path = QFileDialog::getSaveFileName(window, tr("Save verified installer")
++            , QStandardPaths::writableLocation(QStandardPaths::DownloadLocation) + u'/' + installer.name
++            , u"Windows (*.exe)"_s);
++        if (path.isEmpty())
++            return;
++        QSaveFile file {path};
++        if (!file.open(QIODevice::WriteOnly) || (file.write(result.data) != installer.size) || !file.commit())
++        {
++            QMessageBox::warning(window, title, tr("Could not save the installer."));
++            return;
++        }
++        Utils::OS::applyMarkOfTheWeb(Path(path), installer.url);
++    });
++}
++#else
++
+ namespace
+ {
+     bool isVersionMoreRecent(const ProgramUpdater::Version &remoteVersion)
+@@ -159,3 +250,4 @@ ProgramUpdater::RemoteSource ProgramUpdater::getLatestRemoteSource() const
+         return RemoteSource::QbtBackup;
+     Q_UNREACHABLE();
+ }
++#endif
+diff --git a/src/gui/programupdater.h b/src/gui/programupdater.h
+index 8811ee5dd..886ab11f5 100644
+--- a/src/gui/programupdater.h
++++ b/src/gui/programupdater.h
+@@ -34,6 +34,10 @@
+
+ #include "base/utils/version.h"
+
++#ifdef Q_OS_WIN
++#include "customupdate.h"
++#endif
++
+ namespace Net
+ {
+     struct DownloadResult;
+@@ -51,11 +55,21 @@ public:
+
+     void checkForUpdates();
+     Version getNewVersion() const;
++#ifdef Q_OS_WIN
++    void updateProgram() const;
++    QString checkError() const;
++#else
+     bool updateProgram() const;
++    QString checkError() const { return {}; }
++#endif
+
+ signals:
+     void updateCheckFinished();
+
++#ifdef Q_OS_WIN
++private:
++    CustomUpdate::Installer m_installer;
++#else
+ private slots:
+     void fallbackDownloadFinished(const Net::DownloadResult &result, Version &version);
+
+@@ -72,4 +86,5 @@ private:
+     int m_pendingRequestCount = 0;
+     Version m_qbtMainVersion;
+     Version m_qbtBackupVersion;
++#endif
+ };
 diff --git a/src/lang/qbittorrent_ru.ts b/src/lang/qbittorrent_ru.ts
-index 8474b59a0..cc8f564de 100644
+index 8474b59a0..b498c985c 100644
 --- a/src/lang/qbittorrent_ru.ts
 +++ b/src/lang/qbittorrent_ru.ts
 @@ -688,6 +688,10 @@
@@ -109,3 +374,121 @@ index 8474b59a0..cc8f564de 100644
      <message>
          <location filename="../gui/advancedsettings.cpp" line="444"/>
          <location filename="../gui/advancedsettings.cpp" line="832"/>
+@@ -9083,6 +9087,34 @@ Check the Execution Log for errors.</source>
+ </context>
+ <context>
+     <name>ProgramUpdater</name>
++    <message>
++        <source>Could not verify a compatible Custom release on GitHub.</source>
++        <translation>Не удалось проверить наличие совместимого выпуска Custom на GitHub.</translation>
++    </message>
++    <message>
++        <source>Downloading %1...</source>
++        <translation>Загрузка %1...</translation>
++    </message>
++    <message>
++        <source>Cancel</source>
++        <translation>Отмена</translation>
++    </message>
++    <message>
++        <source>Installer download failed.</source>
++        <translation>Не удалось скачать установщик.</translation>
++    </message>
++    <message>
++        <source>Installer SHA-256 verification failed. The file was not saved.</source>
++        <translation>Контрольная сумма SHA-256 установщика не совпадает. Файл не сохранён.</translation>
++    </message>
++    <message>
++        <source>Save verified installer</source>
++        <translation>Сохранить проверенный установщик</translation>
++    </message>
++    <message>
++        <source>Could not save the installer.</source>
++        <translation>Не удалось сохранить установщик.</translation>
++    </message>
+     <message>
+         <location filename="../gui/programupdater.cpp" line="111"/>
+         <source>Failed to download the program update info. URL: &quot;%1&quot;. Error: &quot;%2&quot;</source>
+diff --git a/test/CMakeLists.txt b/test/CMakeLists.txt
+index de39738d7..901cc13d5 100644
+--- a/test/CMakeLists.txt
++++ b/test/CMakeLists.txt
+@@ -12,6 +12,7 @@ set(testFiles
+     testbittorrenttrackerentry.cpp
+     testconceptsexplicitlyconvertibleto.cpp
+     testconceptsstringable.cpp
++    testcustomupdate.cpp
+     testglobal.cpp
+     testhttprequestparser.cpp
+     testorderedset.cpp
+diff --git a/test/testcustomupdate.cpp b/test/testcustomupdate.cpp
+new file mode 100644
+index 000000000..ce339ecfd
+--- /dev/null
++++ b/test/testcustomupdate.cpp
+@@ -0,0 +1,65 @@
++/* SPDX-License-Identifier: GPL-2.0-or-later */
++
++#include <QTest>
++
++#include "gui/customupdate.h"
++
++class TestCustomUpdate final : public QObject
++{
++    Q_OBJECT
++
++private slots:
++    void checkInstallers()
++    {
++        const QByteArray data = QByteArrayLiteral("MZtest");
++        const QString digest = u"sha256:"_s + QString::fromLatin1(QCryptographicHash::hash(data, QCryptographicHash::Sha256).toHex());
++        const QStringList variants {u"1.2.20"_s, u"2.0.15"_s, u"2.1.2"_s};
++        QJsonArray assets;
++        for (const QString &variant : variants)
++        {
++            const QString name = u"qBittorrent-5.10.0-custom-x64-libtorrent-%1-setup.exe"_s.arg(variant);
++            assets.append(QJsonObject {
++                {u"name"_s, name}, {u"state"_s, u"uploaded"_s}, {u"digest"_s, digest}, {u"size"_s, 6},
++                {u"browser_download_url"_s, u"https://github.com/darkvegseo/qBittorrent/releases/download/custom-release-5.10.0/"_s + name}
++            });
++        }
++        QJsonObject release {{u"tag_name"_s, u"custom-release-5.10.0"_s}, {u"draft"_s, false},
++            {u"prerelease"_s, false}, {u"assets"_s, assets}};
++        const CustomUpdate::Version current {5, 9, 9};
++        for (const QString &variant : variants)
++        {
++            const auto installer = CustomUpdate::select({release}, current, variant);
++            QVERIFY(!installer.error);
++            QCOMPARE(installer.version.toString(), u"5.10.0"_s);
++            QVERIFY(installer.name.endsWith(variant + u"-setup.exe"));
++            QVERIFY(installer.verified(data));
++            QVERIFY(!installer.verified(QByteArrayLiteral("MZtesX")));
++            QVERIFY(!installer.verified(data.left(5)));
++            const auto same = CustomUpdate::select({release}, installer.version, variant);
++            QVERIFY(!same.error && !same.version.isValid());
++            QVERIFY(!CustomUpdate::select({release}, {6, 0, 0}, variant).version.isValid());
++        }
++
++        const QString variant = variants.first();
++        QVERIFY(CustomUpdate::select({release}, current, u"1.2.19"_s).error);
++        for (const auto &key : {u"draft"_s, u"prerelease"_s})
++        {
++            auto ignored = release;
++            ignored[key] = true;
++            QVERIFY(!CustomUpdate::select({ignored}, current, variant).version.isValid());
++        }
++        auto official = release;
++        official[u"tag_name"_s] = u"release-5.10.0"_s;
++        QVERIFY(!CustomUpdate::select({official}, current, variant).version.isValid());
++        for (const auto &key : {u"digest"_s, u"browser_download_url"_s, u"state"_s, u"size"_s})
++        {
++            auto asset = assets.first().toObject();
++            asset[key] = u"invalid"_s;
++            release[u"assets"_s] = QJsonArray {asset};
++            QVERIFY(CustomUpdate::select({release}, current, variant).error);
++        }
++    }
++};
++
++QTEST_APPLESS_MAIN(TestCustomUpdate)
++#include "testcustomupdate.moc"

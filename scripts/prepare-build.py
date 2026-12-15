@@ -36,6 +36,16 @@ def verify_patch(source: Path, tag: str) -> None:
     if not any(m.findtext("source") == label and m.findtext("translation") == translation
                and (node := m.find("translation")) is not None and not node.get("type") for m in messages):
         raise ValueError("Missing Russian translation")
+    updater = (source / "src/gui/programupdater.cpp").read_text(encoding="utf-8")
+    if "https://api.github.com/repos/darkvegseo/qBittorrent/releases?" not in updater or "installer.verified(result.data)" not in updater:
+        raise ValueError("Missing Custom release or SHA-256 check")
+    translated = {m.findtext("source") for m in tree.findall("./context[name='ProgramUpdater']/message")
+                  if (text := m.find("translation")) is not None and text.text and not text.get("type")}
+    if not {"Installer SHA-256 verification failed. The file was not saved.", "Save verified installer"} <= translated:
+        raise ValueError("Missing Russian installer messages")
+    tests = (source / "test/CMakeLists.txt").read_text(encoding="utf-8")
+    if "testcustomupdate.cpp" not in tests:
+        raise ValueError("Missing Custom updater tests")
     gui = (source / "src/gui/advancedsettings.cpp").read_text(encoding="utf-8")
     session = (source / "src/base/bittorrent/sessionimpl.cpp").read_text(encoding="utf-8")
     if (f'tr("{label}")' not in gui or "setSkipHashCheckOnStartup(" not in gui
