@@ -1,7 +1,14 @@
 name: Automatic stable update
 
 on:
+  push:
+    branches: [auto-update]
   workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish tested installers to GitHub Releases
+        type: boolean
+        default: false
   schedule:
     - cron: '0 */6 * * *'
 
@@ -14,7 +21,10 @@ concurrency:
 
 jobs:
   prepare:
-    if: github.repository == 'darkvegseo/qBittorrent' && github.ref == 'refs/heads/auto-update'
+    if: >-
+      github.repository == 'darkvegseo/qBittorrent' &&
+      github.ref == 'refs/heads/auto-update' &&
+      (github.event_name != 'push' || contains(github.event.head_commit.message, '[test-update]'))
     runs-on: ubuntu-latest
     outputs:
       tag: ${{ steps.release.outputs.tag }}
@@ -100,6 +110,7 @@ jobs:
 
   publish:
     needs: [prepare, build]
+    if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.publish)
     runs-on: ubuntu-latest
     permissions:
       contents: write
