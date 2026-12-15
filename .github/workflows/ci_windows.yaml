@@ -2,6 +2,7 @@ name: CI - Windows
 
 on:
   workflow_dispatch:
+  workflow_call:
   push:
     branches:
       - manual-hash-check-stable
