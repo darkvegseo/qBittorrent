@@ -59,6 +59,10 @@ class BuildTests(unittest.TestCase):
                 content = (output / version / "action.yml").read_text(encoding="utf-8")
                 self.assertNotIn("matrix.", content)
                 steps = yaml.safe_load(content)["runs"]["steps"]
+                qt = next(s for s in steps if s["name"] == "Install Qt")
+                self.assertEqual(qt["with"]["archives"].split(),
+                                 ["qtbase", "qtsvg", "qttools", "qtdeclarative"])
+                self.assertIn("lupdate.exe", steps[steps.index(qt) + 1]["run"])
                 self.assertIn(f"x64_libtorrent-{version}-setup.exe", steps[-1]["run"])
                 self.assertTrue(all(s.get("shell") == "pwsh" for s in steps if "run" in s))
                 build = next(s for s in steps if s["name"] == "Build qBittorrent")

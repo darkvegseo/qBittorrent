@@ -52,6 +52,20 @@ def windows_steps(job):
             continue
         if "if" in step or "continue-on-error" in step:
             raise ValueError("Review conditional Windows steps")
+        if step.get("uses", "").startswith("jurplel/install-qt-action@"):
+            # lupdate.exe imports Qt6Qml.dll even for projects without QML sources.
+            options = step["with"]
+            archives = options.get("archives", "").split()
+            if archives and "qtdeclarative" not in archives:
+                options["archives"] += " qtdeclarative"
+                options["cache-key-prefix"] = "qbt-qt-with-qml"
+            result.append(step)
+            result.append({
+                "name": "Check Qt translation tools before compiling libtorrent",
+                "shell": "pwsh",
+                "run": '& "$env:Qt_ROOT_DIR/bin/lupdate.exe" -version',
+            })
+            continue
         if "run" in step:
             step.setdefault("shell", "pwsh")
             # PowerShell can otherwise hide a failed native command behind a later success.
