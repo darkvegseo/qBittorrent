@@ -1,0 +1,111 @@
+diff --git a/src/base/bittorrent/sessionimpl.cpp b/src/base/bittorrent/sessionimpl.cpp
+index a20368730..a8ced2239 100644
+--- a/src/base/bittorrent/sessionimpl.cpp
++++ b/src/base/bittorrent/sessionimpl.cpp
+@@ -1721,6 +1721,12 @@ void SessionImpl::processNextResumeData(ResumeSessionContext *context)
+     resumeData.ltAddTorrentParams.storage = customStorageConstructor;
+ #endif
+ 
++            // Skip automatic file verification on startup if enabled.
++    if (Preferences::instance()->skipHashCheckOnStartup())
++        resumeData.ltAddTorrentParams.flags |= lt::torrent_flags::no_verify_files;
++    else
++        resumeData.ltAddTorrentParams.flags &= ~lt::torrent_flags::no_verify_files;
++
+     qDebug() << "Starting up torrent" << torrentID.toString() << "...";
+     m_nativeSession->async_add_torrent(resumeData.ltAddTorrentParams);
+     m_addTorrentAlertHandlers.append([this, resumeData = std::move(resumeData)](const lt::add_torrent_alert *alert) mutable
+diff --git a/src/base/preferences.cpp b/src/base/preferences.cpp
+index 257de5450..7698f71a5 100644
+--- a/src/base/preferences.cpp
++++ b/src/base/preferences.cpp
+@@ -1399,7 +1399,18 @@ void Preferences::recheckTorrentsOnCompletion(const bool recheck)
+ 
+     setValue(u"Preferences/Advanced/RecheckOnCompletion"_s, recheck);
+ }
++bool Preferences::skipHashCheckOnStartup() const
++{
++    return value(u"Preferences/Advanced/SkipHashCheckOnStartup"_s, false);
++}
++
++void Preferences::setSkipHashCheckOnStartup(const bool enabled)
++{
++    if (enabled == skipHashCheckOnStartup())
++        return;
+ 
++    setValue(u"Preferences/Advanced/SkipHashCheckOnStartup"_s, enabled);
++}
+ bool Preferences::resolvePeerCountries() const
+ {
+     return value(u"Preferences/Connection/ResolvePeerCountries"_s, false);
+diff --git a/src/base/preferences.h b/src/base/preferences.h
+index 7bfda4204..4b8580219 100644
+--- a/src/base/preferences.h
++++ b/src/base/preferences.h
+@@ -291,6 +291,8 @@ public:
+     void setDontConfirmAutoExit(bool dontConfirmAutoExit);
+     bool recheckTorrentsOnCompletion() const;
+     void recheckTorrentsOnCompletion(bool recheck);
++    bool skipHashCheckOnStartup() const;
++    void setSkipHashCheckOnStartup(bool enabled);
+     bool resolvePeerCountries() const;
+     void resolvePeerCountries(bool resolve);
+     bool resolvePeerHostNames() const;
+diff --git a/src/gui/advancedsettings.cpp b/src/gui/advancedsettings.cpp
+index fc2c95768..7005feaaa 100644
+--- a/src/gui/advancedsettings.cpp
++++ b/src/gui/advancedsettings.cpp
+@@ -82,6 +82,7 @@ namespace
+         TORRENT_FILE_SIZE_LIMIT,
+         CONFIRM_RECHECK_TORRENT,
+         RECHECK_COMPLETED,
++        SKIP_HASH_CHECK_ON_STARTUP,
+         // UI related
+         APP_INSTANCE_NAME,
+         LIST_REFRESH,
+@@ -321,6 +322,8 @@ void AdvancedSettings::saveAdvancedSettings() const
+     session->setBlockPeersOnPrivilegedPorts(m_checkBoxBlockPeersOnPrivilegedPorts.isChecked());
+     // Recheck torrents on completion
+     pref->recheckTorrentsOnCompletion(m_checkBoxRecheckCompleted.isChecked());
++    // Skip automatic hash check on startup
++    pref->setSkipHashCheckOnStartup(m_checkBoxSkipHashCheckOnStartup.isChecked());
+     // Customize application instance name
+     app()->setInstanceName(m_lineEditAppInstanceName.text());
+     // Transfer list refresh interval
+@@ -821,6 +824,9 @@ void AdvancedSettings::loadAdvancedSettings()
+     // Recheck completed torrents
+     m_checkBoxRecheckCompleted.setChecked(pref->recheckTorrentsOnCompletion());
+     addRow(RECHECK_COMPLETED, tr("Recheck torrents on completion"), &m_checkBoxRecheckCompleted);
++    // Skip automatic hash check on startup
++    m_checkBoxSkipHashCheckOnStartup.setChecked(pref->skipHashCheckOnStartup());
++    addRow(SKIP_HASH_CHECK_ON_STARTUP, tr("Skip automatic hash check on startup"), &m_checkBoxSkipHashCheckOnStartup);
+     // Customize application instance name
+     m_lineEditAppInstanceName.setText(app()->instanceName());
+     m_lineEditAppInstanceName.setToolTip(tr("It appends the text to the window title to help distinguish qBittorrent instances"));
+diff --git a/src/gui/advancedsettings.h b/src/gui/advancedsettings.h
+index 0cc420205..0d4a2b602 100644
+--- a/src/gui/advancedsettings.h
++++ b/src/gui/advancedsettings.h
+@@ -84,6 +84,7 @@ private:
+               m_checkBoxAnnounceAllTiers, m_checkBoxMultiConnectionsPerIp, m_checkBoxMultiConnectionsPerPeerID, m_checkBoxValidateHTTPSTrackerCertificate, m_checkBoxSSRFMitigation, m_checkBoxBlockPeersOnPrivilegedPorts,
+               m_checkBoxPieceExtentAffinity, m_checkBoxSuggestMode, m_checkBoxSeedingOutgoingConnections, m_checkBoxSpeedWidgetEnabled, m_checkBoxIDNSupport,
+               m_checkBoxConfirmRemoveTrackerFromAllTorrents, m_checkBoxStartSessionPaused;
++    QCheckBox m_checkBoxSkipHashCheckOnStartup;
+     QComboBox m_comboBoxInterface, m_comboBoxInterfaceAddress, m_comboBoxDiskIOReadMode, m_comboBoxDiskIOWriteMode, m_comboBoxUtpMixedMode, m_comboBoxChokingAlgorithm,
+               m_comboBoxSeedChokingAlgorithm, m_comboBoxResumeDataStorage, m_comboBoxTorrentContentRemoveOption;
+     QLineEdit m_lineEditAppInstanceName, m_lineEditAnnounceIP, m_lineEditDHTBootstrapNodes, m_lineEditWebTorrentSTUNServer;
+diff --git a/src/lang/qbittorrent_ru.ts b/src/lang/qbittorrent_ru.ts
+index 8474b59a0..cc8f564de 100644
+--- a/src/lang/qbittorrent_ru.ts
++++ b/src/lang/qbittorrent_ru.ts
+@@ -688,6 +688,10 @@
+         <source>Recheck torrents on completion</source>
+         <translation>Перепроверять торренты по завершении</translation>
+     </message>
++    <message>
++        <source>Skip automatic hash check on startup</source>
++        <translation>Пропускать автоматическую проверку хеша при запуске</translation>
++    </message>
+     <message>
+         <location filename="../gui/advancedsettings.cpp" line="444"/>
+         <location filename="../gui/advancedsettings.cpp" line="832"/>
