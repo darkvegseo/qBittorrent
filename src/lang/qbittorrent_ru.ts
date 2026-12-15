@@ -689,6 +689,10 @@
         <translation>Перепроверять торренты по завершении</translation>
     </message>
     <message>
+        <source>Skip automatic hash check on startup</source>
+        <translation>Пропускать автоматическую проверку хеша при запуске</translation>
+    </message>
+    <message>
         <location filename="../gui/advancedsettings.cpp" line="444"/>
         <location filename="../gui/advancedsettings.cpp" line="832"/>
         <source> ms</source>

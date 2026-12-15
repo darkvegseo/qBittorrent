@@ -1399,7 +1399,18 @@ void Preferences::recheckTorrentsOnCompletion(const bool recheck)
 
     setValue(u"Preferences/Advanced/RecheckOnCompletion"_s, recheck);
 }
+bool Preferences::skipHashCheckOnStartup() const
+{
+    return value(u"Preferences/Advanced/SkipHashCheckOnStartup"_s, false);
+}
 
+void Preferences::setSkipHashCheckOnStartup(const bool enabled)
+{
+    if (enabled == skipHashCheckOnStartup())
+        return;
+
+    setValue(u"Preferences/Advanced/SkipHashCheckOnStartup"_s, enabled);
+}
 bool Preferences::resolvePeerCountries() const
 {
     return value(u"Preferences/Connection/ResolvePeerCountries"_s, false);

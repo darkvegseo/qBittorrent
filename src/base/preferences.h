@@ -291,6 +291,8 @@ public:
     void setDontConfirmAutoExit(bool dontConfirmAutoExit);
     bool recheckTorrentsOnCompletion() const;
     void recheckTorrentsOnCompletion(bool recheck);
+    bool skipHashCheckOnStartup() const;
+    void setSkipHashCheckOnStartup(bool enabled);
     bool resolvePeerCountries() const;
     void resolvePeerCountries(bool resolve);
     bool resolvePeerHostNames() const;

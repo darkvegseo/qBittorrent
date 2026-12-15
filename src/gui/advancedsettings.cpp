@@ -82,6 +82,7 @@ namespace
         TORRENT_FILE_SIZE_LIMIT,
         CONFIRM_RECHECK_TORRENT,
         RECHECK_COMPLETED,
+        SKIP_HASH_CHECK_ON_STARTUP,
         // UI related
         APP_INSTANCE_NAME,
         LIST_REFRESH,
@@ -321,6 +322,8 @@ void AdvancedSettings::saveAdvancedSettings() const
     session->setBlockPeersOnPrivilegedPorts(m_checkBoxBlockPeersOnPrivilegedPorts.isChecked());
     // Recheck torrents on completion
     pref->recheckTorrentsOnCompletion(m_checkBoxRecheckCompleted.isChecked());
+    // Skip automatic hash check on startup
+    pref->setSkipHashCheckOnStartup(m_checkBoxSkipHashCheckOnStartup.isChecked());
     // Customize application instance name
     app()->setInstanceName(m_lineEditAppInstanceName.text());
     // Transfer list refresh interval
@@ -821,6 +824,9 @@ void AdvancedSettings::loadAdvancedSettings()
     // Recheck completed torrents
     m_checkBoxRecheckCompleted.setChecked(pref->recheckTorrentsOnCompletion());
     addRow(RECHECK_COMPLETED, tr("Recheck torrents on completion"), &m_checkBoxRecheckCompleted);
+    // Skip automatic hash check on startup
+    m_checkBoxSkipHashCheckOnStartup.setChecked(pref->skipHashCheckOnStartup());
+    addRow(SKIP_HASH_CHECK_ON_STARTUP, tr("Skip automatic hash check on startup"), &m_checkBoxSkipHashCheckOnStartup);
     // Customize application instance name
     m_lineEditAppInstanceName.setText(app()->instanceName());
     m_lineEditAppInstanceName.setToolTip(tr("It appends the text to the window title to help distinguish qBittorrent instances"));

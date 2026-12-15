@@ -1721,8 +1721,11 @@ void SessionImpl::processNextResumeData(ResumeSessionContext *context)
     resumeData.ltAddTorrentParams.storage = customStorageConstructor;
 #endif
 
-        // Skip automatic file verification on startup.
-    resumeData.ltAddTorrentParams.flags |= lt::torrent_flags::no_verify_files;
+            // Skip automatic file verification on startup if enabled.
+    if (Preferences::instance()->skipHashCheckOnStartup())
+        resumeData.ltAddTorrentParams.flags |= lt::torrent_flags::no_verify_files;
+    else
+        resumeData.ltAddTorrentParams.flags &= ~lt::torrent_flags::no_verify_files;
 
     qDebug() << "Starting up torrent" << torrentID.toString() << "...";
     m_nativeSession->async_add_torrent(resumeData.ltAddTorrentParams);
