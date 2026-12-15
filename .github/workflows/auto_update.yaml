@@ -1,0 +1,43 @@
+name: Automatic stable update
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '0 */6 * * *'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: automatic-stable-update
+  cancel-in-progress: false
+
+jobs:
+  check-release:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout automation
+        uses: actions/checkout@v4
+
+      - name: Detect latest stable release
+        id: release
+        run: |
+          tag=$(python3 scripts/check-release.py)
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "Latest stable release: $tag"
+
+      - name: Checkout official source code
+        uses: actions/checkout@v4
+        with:
+          repository: qbittorrent/qBittorrent
+          ref: ${{ steps.release.outputs.tag }}
+          path: upstream-source
+          persist-credentials: false
+
+      - name: Apply custom patch
+        working-directory: upstream-source
+        run: |
+          git apply --check ../patches/qBittorrent-custom.patch
+          git apply ../patches/qBittorrent-custom.patch
+          git diff --stat
