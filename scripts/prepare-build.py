@@ -1,50 +1,111 @@
+"""Convert the tagged Windows CI job into one local action per x64 build."""
 
-import pathlib
+import json
+from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
+import xml.etree.ElementTree as ET
 
-ROOT = pathlib.Path(__file__).resolve().parent.parent
-PATCH = ROOT / "patches" / "qBittorrent-custom.patch"
-SOURCE = ROOT / "upstream-source"
+import yaml
 
-def git(*args):
-    subprocess.run(
-        ["git", *args],
-        cwd=SOURCE,
-        check=True
-    )
 
-tag = sys.argv[1]
+ROOT = Path(__file__).resolve().parents[1]
+PATCH = ROOT / "patches/qBittorrent-custom.patch"
 
-if not re.fullmatch(r"release-\d+\.\d+\.\d+", tag):
-    raise RuntimeError(f"Invalid stable release: {tag}")
 
-if not PATCH.is_file():
-    raise RuntimeError("Custom patch not found")
+def verify_patch(source, tag):
+    def git(*args):
+        return subprocess.check_output(["git", *args], cwd=source, text=True).strip()
 
-if not SOURCE.is_dir():
-    raise RuntimeError("Upstream source not found")
+    if not re.fullmatch(r"release-[0-9]+\.[0-9]+\.[0-9]+", tag):
+        raise ValueError("Invalid stable tag")
+    if git("rev-parse", "HEAD") != git("rev-parse", f"refs/tags/{tag}^{{commit}}"):
+        raise ValueError("Checkout does not match the release tag")
+    git("apply", "--check", str(PATCH))
+    git("apply", str(PATCH))
+    git("diff", "--check")
 
-git("apply", "--check", str(PATCH))
-git("apply", str(PATCH))
+    label = "Skip automatic hash check on startup"
+    translation = "Пропускать автоматическую проверку хеша при запуске"
+    tree = ET.parse(source / "src/lang/qbittorrent_ru.ts")
+    messages = tree.findall("./context[name='AdvancedSettings']/message")
+    if not any(m.findtext("source") == label and m.findtext("translation") == translation
+               and not m.find("translation").get("type") for m in messages):
+        raise ValueError("Missing Russian translation")
+    gui = (source / "src/gui/advancedsettings.cpp").read_text(encoding="utf-8")
+    session = (source / "src/base/bittorrent/sessionimpl.cpp").read_text(encoding="utf-8")
+    if (f'tr("{label}")' not in gui or "setSkipHashCheckOnStartup(" not in gui
+            or "skipHashCheckOnStartup()" not in session or "lt::torrent_flags::no_verify_files" not in session):
+        raise ValueError("Missing startup hash check setting")
 
-workflow = SOURCE / ".github" / "workflows" / "ci_windows.yaml"
 
-content = workflow.read_text(encoding="utf-8")
+def windows_steps(job):
+    steps = job["steps"]
+    if not steps[0].get("uses", "").startswith("actions/checkout@"):
+        raise ValueError("Expected initial checkout")
+    result = []
+    tested = False
+    for step in steps[1:]:
+        if step.get("uses", "").startswith("actions/upload-artifact@"):
+            continue
+        if "if" in step or "continue-on-error" in step:
+            raise ValueError("Review conditional Windows steps")
+        if "run" in step:
+            step.setdefault("shell", "pwsh")
+            # PowerShell can otherwise hide a failed native command behind a later success.
+            # Upstream intentionally retries extraction from a second Boost mirror.
+            if step["name"] != "Install boost":
+                step["run"] = "$PSNativeCommandUseErrorActionPreference = $true\n" + step["run"]
+            if re.search(r"(?m)^cmake --build build --target check[ \t]*$", step["run"]):
+                tested = "-DTESTING=ON" in step["run"]
+        result.append(step)
+    if not tested or result[-1]["name"] != "Create installer" or "makensis" not in result[-1]["run"]:
+        raise ValueError("Expected upstream tests and NSIS installer")
+    return result
 
-old = "on: [pull_request, push]"
-new = "on:\n  workflow_dispatch:"
 
-if content.count(old) != 1:
-    raise RuntimeError("Unsupported Windows workflow format")
+def prepare(source, tag, output):
+    verify_patch(source, tag)
+    workflow = (source / ".github/workflows/ci_windows.yaml").read_text(encoding="utf-8")
+    job = yaml.safe_load(workflow)["jobs"]["ci"]
+    matrix = job["strategy"]["matrix"]
+    configs = [c for c in matrix["config"] if c["arch"] == "x64"]
+    variants = matrix["libtorrent"]
+    versions = [v["version"] for v in variants]
+    if (set(matrix) != {"config", "libtorrent"} or len(configs) != 1
+            or configs[0]["os"] != "windows-latest" or len(versions) != 3 or len(set(versions)) != 3
+            or not all(re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", v) for v in versions)):
+        raise ValueError("Expected three distinct Windows x64 variants")
+    env = "".join(f'"{key}={value}" >> $env:GITHUB_ENV\n' for key, value in job["env"].items())
+    steps = [{"name": "Set upstream paths", "shell": "pwsh", "run": env}, *windows_steps(job)]
+    output.mkdir()
+    shutil.copyfile(PATCH, output / "custom.patch")
+    for variant in variants:
+        values = {"libtorrent": variant, "config": configs[0]}
 
-workflow.write_text(
-    content.replace(old, new, 1),
-    encoding="utf-8"
-)
+        def expand(value):
+            if isinstance(value, dict):
+                return {key: expand(item) for key, item in value.items()}
+            if isinstance(value, list):
+                return [expand(item) for item in value]
+            if not isinstance(value, str):
+                return value
+            result = re.sub(r"\$\{\{\s*matrix\.(\w+)\.(\w+)\s*\}\}",
+                            lambda m: str(values[m[1]][m[2]]), value)
+            if "matrix." in result:
+                raise ValueError("Unsupported matrix expression")
+            return result
 
-git("diff", "--check")
-git("diff", "--stat")
+        # Resolve matrix values before serializing, including empty build flags.
+        action = {"name": "Windows CI", "description": tag,
+                  "runs": {"using": "composite", "steps": expand(steps)}}
+        directory = output / variant["version"]
+        directory.mkdir()
+        (directory / "action.yml").write_text(yaml.safe_dump(action, sort_keys=False), encoding="utf-8")
+    return versions
 
-print(f"Successfully prepared {tag}")
+
+if __name__ == "__main__":
+    print(json.dumps(prepare(ROOT / "upstream-source", sys.argv[1], ROOT / "windows-actions")))

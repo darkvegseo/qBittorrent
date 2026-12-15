@@ -13,27 +13,130 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  check-release:
+  prepare:
+    if: github.repository == 'darkvegseo/qBittorrent' && github.ref == 'refs/heads/auto-update'
     runs-on: ubuntu-latest
-
+    outputs:
+      tag: ${{ steps.release.outputs.tag }}
+      sha: ${{ steps.prepare.outputs.sha }}
+      versions: ${{ steps.prepare.outputs.versions }}
     steps:
-      - name: Checkout automation
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
-      - name: Detect latest stable release
+      - name: Check official release and fork
         id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           tag=$(python3 scripts/check-release.py)
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
-          echo "Latest stable release: $tag"
+          if [[ -z "$tag" ]]; then echo "Already published" >> "$GITHUB_STEP_SUMMARY"; fi
 
-      - name: Checkout official source code
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        if: steps.release.outputs.tag
         with:
           repository: qbittorrent/qBittorrent
-          ref: ${{ steps.release.outputs.tag }}
+          ref: refs/tags/${{ steps.release.outputs.tag }}
           path: upstream-source
           persist-credentials: false
 
-      - name: Prepare custom build
-        run: python3 scripts/prepare-build.py "${{ steps.release.outputs.tag }}"
+      - name: Validate patch and extract official Windows steps
+        if: steps.release.outputs.tag
+        id: prepare
+        run: |
+          python3 -m venv "$RUNNER_TEMP/venv"
+          source "$RUNNER_TEMP/venv/bin/activate"
+          pip install PyYAML==6.0.2
+          versions=$(python scripts/prepare-build.py "${{ steps.release.outputs.tag }}")
+          echo "versions=$versions" >> "$GITHUB_OUTPUT"
+          echo "sha=$(git -C upstream-source rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@v4
+        if: steps.release.outputs.tag
+        with:
+          name: windows-actions
+          path: windows-actions/
+          if-no-files-found: error
+          overwrite: true
+
+  build:
+    needs: prepare
+    if: needs.prepare.outputs.tag != ''
+    runs-on: windows-latest
+    strategy:
+      fail-fast: true
+      matrix:
+        version: ${{ fromJSON(needs.prepare.outputs.versions) }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: qbittorrent/qBittorrent
+          ref: ${{ needs.prepare.outputs.sha }}
+          persist-credentials: false
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-actions
+          path: custom-ci
+
+      - name: Apply verified patch and select build
+        run: |
+          git apply --check custom-ci/custom.patch
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          git apply custom-ci/custom.patch
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Copy-Item "custom-ci/${{ matrix.version }}/action.yml" custom-ci/action.yml
+
+      - uses: ./custom-ci
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: installer-${{ matrix.version }}
+          path: qBittorrent-CI_Windows-x64_libtorrent-${{ matrix.version }}-setup.exe
+          if-no-files-found: error
+          overwrite: true
+
+  publish:
+    needs: [prepare, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: installer-*
+          path: installers
+
+      - name: Verify all installers and publish together
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          UPSTREAM_SHA: ${{ needs.prepare.outputs.sha }}
+          VERSIONS: ${{ needs.prepare.outputs.versions }}
+        run: |
+          pending=$(python3 scripts/check-release.py)
+          if [[ "$pending" != "$TAG" ]]; then
+            echo "Already published or superseded"
+            exit 0
+          fi
+          assets=()
+          for version in $(jq -r '.[]' <<< "$VERSIONS"); do
+            file="installers/installer-$version/qBittorrent-CI_Windows-x64_libtorrent-$version-setup.exe"
+            test -s "$file"
+            test "$(head -c 2 "$file")" = MZ
+            asset="qBittorrent-${TAG#release-}-custom-x64-libtorrent-$version-setup.exe"
+            cp "$file" "$asset"
+            assets+=("$asset")
+          done
+          test "${#assets[@]}" = 3
+          gh release create "custom-$TAG" "${assets[@]}" --draft --target "$GITHUB_SHA" \
+            --title "qBittorrent ${TAG#release-} Custom (Windows x64)" \
+            --notes "Upstream $TAG ($UPSTREAM_SHA). Optional startup hash check skipping, with Russian translation."
+          gh release edit "custom-$TAG" --draft=false
