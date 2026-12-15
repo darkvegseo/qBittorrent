@@ -61,22 +61,6 @@ jobs:
           source "$RUNNER_TEMP/venv/bin/activate"
           pip install PyYAML==6.0.2
           versions=$(python scripts/prepare-build.py "${{ steps.release.outputs.tag }}")
-          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && "${{ inputs.publish }}" == true ]]; then
-            [[ "${{ steps.release.outputs.tag }}" == release-5.3.1 ]]
-            python - <<'PY'
-          from pathlib import Path
-          import yaml
-          for file in Path("windows-actions").glob("*/action.yml"):
-              action = yaml.safe_load(file.read_text())
-              for step in action["runs"]["steps"]:
-                  if "run" in step:
-                      cmd = step["run"].replace("RelWithDebInfo", "Release")
-                      cmd = cmd.replace("/DQT_FORCE_ASSERTS ", "").replace("-DTESTING=ON", "-DTESTING=OFF")
-                      cmd = cmd.replace("cmake --build build --target check", "")
-                      step["run"] = cmd.replace("copy build/qbittorrent.pdb upload/qBittorrent", "")
-              file.write_text(yaml.safe_dump(action, sort_keys=False))
-          PY
-          fi
           cp scripts/test-resume.py windows-actions/
           echo "versions=$versions" >> "$GITHUB_OUTPUT"
           echo "sha=$(git -C upstream-source rev-parse HEAD)" >> "$GITHUB_OUTPUT"
@@ -120,7 +104,6 @@ jobs:
       - uses: ./custom-ci
 
       - name: Test restored torrents in an isolated profile
-        if: github.event_name != 'workflow_dispatch' || !inputs.publish || needs.prepare.outputs.tag != 'release-5.3.1'
         run: python custom-ci/test-resume.py upload/qBittorrent/qbittorrent.exe
 
       - uses: actions/upload-artifact@v4
@@ -175,12 +158,10 @@ jobs:
             assets+=("$asset")
           done
           test "${#assets[@]}" = 3
-          sha256sum "${assets[@]}" | tee SHA256SUMS
-          notes="Upstream $TAG ($UPSTREAM_SHA). With startup checks disabled, stopped imports without a saved piece map defer file discovery until start or manual recheck. This does not reconstruct missing progress. Use Force recheck before resuming uncertain data. Windows x64 Release build, published without running the test suite."
           release_id=$(gh api --method POST "repos/$GITHUB_REPOSITORY/releases" \
             -f tag_name="custom-$TAG$suffix" -f target_commitish="$GITHUB_SHA" -F draft=true \
             -f name="qBittorrent ${TAG#release-} Custom Rev. $revision (Windows x64)" \
-            -f body="$(printf '%s\n\n### SHA-256\n\n' "$notes"; sed 's/^/    /' SHA256SUMS)" \
+            -f body="Upstream $TAG ($UPSTREAM_SHA). Custom update notifications, matching libtorrent installers and SHA-256 verification. Optional startup hash check skipping and Russian translation." \
             --jq '.id')
           [[ "$release_id" =~ ^[0-9]+$ ]]
           for asset in "${assets[@]}"; do
