@@ -10,7 +10,7 @@ on:
         type: boolean
         default: false
   schedule:
-    - cron: '0 */6 * * *'
+    - cron: '17 */6 * * *'
 
 permissions:
   contents: read
@@ -24,6 +24,7 @@ jobs:
     if: >-
       github.repository == 'darkvegseo/qBittorrent' &&
       github.ref == 'refs/heads/auto-update' &&
+      (github.event_name != 'schedule' || vars.QBT_AUTO_PUBLISH == 'true') &&
       (github.event_name != 'push' || contains(github.event.head_commit.message, '[test-update]'))
     runs-on: ubuntu-latest
     outputs:
@@ -110,7 +111,10 @@ jobs:
 
   publish:
     needs: [prepare, build]
-    if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.publish)
+    if: >-
+      success() && needs.prepare.result == 'success' && needs.build.result == 'success' &&
+      needs.prepare.outputs.tag != '' && vars.QBT_AUTO_PUBLISH == 'true' &&
+      (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.publish))
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -147,7 +151,17 @@ jobs:
             assets+=("$asset")
           done
           test "${#assets[@]}" = 3
-          gh release create "custom-$TAG" "${assets[@]}" --draft --target "$GITHUB_SHA" \
-            --title "qBittorrent ${TAG#release-} Custom (Windows x64)" \
-            --notes "Upstream $TAG ($UPSTREAM_SHA). Optional startup hash check skipping, with Russian translation."
-          gh release edit "custom-$TAG" --draft=false
+          release_id=$(gh api --method POST "repos/$GITHUB_REPOSITORY/releases" \
+            -f tag_name="custom-$TAG" -f target_commitish="$GITHUB_SHA" -F draft=true \
+            -f name="qBittorrent ${TAG#release-} Custom (Windows x64)" \
+            -f body="Upstream $TAG ($UPSTREAM_SHA). Optional startup hash check skipping, with Russian translation." \
+            --jq '.id')
+          [[ "$release_id" =~ ^[0-9]+$ ]]
+          for asset in "${assets[@]}"; do
+            curl --fail --silent --show-error --output /dev/null \
+              -H "Authorization: Bearer $GH_TOKEN" -H "Content-Type: application/octet-stream" \
+              --data-binary "@$asset" \
+              "https://uploads.github.com/repos/$GITHUB_REPOSITORY/releases/$release_id/assets?name=$asset"
+          done
+          python3 scripts/verify-draft.py "$release_id" "${assets[@]}"
+          gh api --method PATCH "repos/$GITHUB_REPOSITORY/releases/$release_id" -F draft=false --silent
