@@ -1,31 +1,14 @@
-name: Automatic stable update
+name: Test Custom updater on Windows
 
 on:
   push:
-    branches: [auto-update]
-  workflow_dispatch:
-    inputs:
-      publish:
-        description: Publish tested installers to GitHub Releases
-        type: boolean
-        default: false
-  schedule:
-    - cron: '17 */6 * * *'
+    branches: [custom-updater-ci]
 
 permissions:
   contents: read
 
-concurrency:
-  group: automatic-stable-update
-  cancel-in-progress: false
-
 jobs:
   prepare:
-    if: >-
-      github.repository == 'darkvegseo/qBittorrent' &&
-      github.ref == 'refs/heads/auto-update' &&
-      (github.event_name != 'schedule' || vars.QBT_AUTO_PUBLISH == 'true') &&
-      (github.event_name != 'push' || contains(github.event.head_commit.message, '[test-update]'))
     runs-on: ubuntu-latest
     outputs:
       tag: ${{ steps.release.outputs.tag }}
@@ -36,14 +19,9 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Check official release and fork
+      - name: Test pinned upstream without publishing
         id: release
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          tag=$(python3 scripts/check-release.py)
-          echo "tag=$tag" >> "$GITHUB_OUTPUT"
-          if [[ -z "$tag" ]]; then echo "Already published" >> "$GITHUB_STEP_SUMMARY"; fi
+        run: echo "tag=release-5.3.1" >> "$GITHUB_OUTPUT"
 
       - uses: actions/checkout@v4
         if: steps.release.outputs.tag
@@ -109,59 +87,3 @@ jobs:
           if-no-files-found: error
           overwrite: true
 
-  publish:
-    needs: [prepare, build]
-    if: >-
-      success() && needs.prepare.result == 'success' && needs.build.result == 'success' &&
-      needs.prepare.outputs.tag != '' && vars.QBT_AUTO_PUBLISH == 'true' &&
-      (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.publish))
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-          sparse-checkout: scripts
-
-      - uses: actions/download-artifact@v4
-        with:
-          pattern: installer-*
-          path: installers
-
-      - name: Verify all installers and publish together
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ needs.prepare.outputs.tag }}
-          UPSTREAM_SHA: ${{ needs.prepare.outputs.sha }}
-          VERSIONS: ${{ needs.prepare.outputs.versions }}
-        run: |
-          pending=$(python3 scripts/check-release.py)
-          if [[ "$pending" != "$TAG" ]]; then
-            echo "Already published or superseded"
-            exit 0
-          fi
-          assets=()
-          for version in $(jq -r '.[]' <<< "$VERSIONS"); do
-            file="installers/installer-$version/qBittorrent-CI_Windows-x64_libtorrent-$version-setup.exe"
-            test -s "$file"
-            test "$(head -c 2 "$file")" = MZ
-            asset="qBittorrent-${TAG#release-}-custom-x64-libtorrent-$version-setup.exe"
-            cp "$file" "$asset"
-            assets+=("$asset")
-          done
-          test "${#assets[@]}" = 3
-          release_id=$(gh api --method POST "repos/$GITHUB_REPOSITORY/releases" \
-            -f tag_name="custom-$TAG" -f target_commitish="$GITHUB_SHA" -F draft=true \
-            -f name="qBittorrent ${TAG#release-} Custom (Windows x64)" \
-            -f body="Upstream $TAG ($UPSTREAM_SHA). Optional startup hash check skipping, with Russian translation." \
-            --jq '.id')
-          [[ "$release_id" =~ ^[0-9]+$ ]]
-          for asset in "${assets[@]}"; do
-            curl --fail --silent --show-error --output /dev/null \
-              -H "Authorization: Bearer $GH_TOKEN" -H "Content-Type: application/octet-stream" \
-              --data-binary "@$asset" \
-              "https://uploads.github.com/repos/$GITHUB_REPOSITORY/releases/$release_id/assets?name=$asset"
-          done
-          python3 scripts/verify-draft.py "$release_id" "${assets[@]}"
-          gh api --method PATCH "repos/$GITHUB_REPOSITORY/releases/$release_id" -F draft=false --silent
