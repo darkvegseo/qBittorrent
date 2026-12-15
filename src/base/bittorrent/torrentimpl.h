@@ -384,9 +384,14 @@ namespace BitTorrent
         SSLParameters m_sslParams;
 
         bool m_unchecked = false;
-        bool m_fileDiscoveryPending = false;
 
         mutable lt::add_torrent_params m_ltAddTorrentParams;
+        // A later resume-data save can turn an absent map into an all-zero map.
+        bool m_checkOnFirstStart = m_isStopped && m_ltAddTorrentParams.ti
+                && (m_ltAddTorrentParams.flags & lt::torrent_flags::no_verify_files)
+                && !(m_ltAddTorrentParams.flags & lt::torrent_flags::seed_mode)
+                && m_ltAddTorrentParams.have_pieces.empty()
+                && m_ltAddTorrentParams.unfinished_pieces.empty();
 
         int m_downloadLimit = 0;
         int m_uploadLimit = 0;

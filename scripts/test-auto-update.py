@@ -32,19 +32,19 @@ class ReleaseTests(unittest.TestCase):
         previous = dict(STABLE, tag_name="custom-" + TAG)
         self.assertEqual(self.check_release(STABLE, [previous]), TAG)
         self.assertEqual(self.check_release(STABLE, [dict(previous, tag_name="custom-" + TAG + "-r10")]), "")
-        self.assertEqual(self.check_release(STABLE, [dict(previous, tag_name="custom-" + TAG + "-r2")]), TAG)
-        self.assertEqual(self.check_release(STABLE, [dict(previous, tag_name="custom-" + TAG + "-r3")]), TAG)
+        for number in (2, 3, 4):
+            self.assertEqual(self.check_release(STABLE, [dict(previous, tag_name=f"custom-{TAG}-r{number}")]), TAG)
         future = dict(STABLE, tag_name="release-5.3.2")
         self.assertEqual(self.check_release(future, [previous]), "release-5.3.2")
         self.assertEqual(self.check_release(future, [dict(future, tag_name="custom-release-5.3.2")]), "")
         stamp = prepare.__globals__["stamped_patch"]
-        self.assertIn(b"BUILD_REVISION = 4;", stamp(TAG))
+        self.assertIn(b"BUILD_REVISION = 5;", stamp(TAG))
         self.assertIn(b"BUILD_REVISION = 1;", stamp("release-5.3.2"))
 
     def test_published(self) -> None:
         self.assertEqual(self.check_release(STABLE, [STABLE]), TAG)
         older = [dict(STABLE, tag_name="older")] * 100
-        self.assertEqual(self.check_release(STABLE, older, [dict(STABLE, tag_name="custom-" + TAG + "-r4")]), "")
+        self.assertEqual(self.check_release(STABLE, older, [dict(STABLE, tag_name="custom-" + TAG + "-r5")]), "")
 
     def test_invalid(self) -> None:
         for changes in ({"draft": True}, {"prerelease": True}, {"tag_name": TAG + "rc1"}):
@@ -53,7 +53,7 @@ class ReleaseTests(unittest.TestCase):
 
     def test_failed_upload(self) -> None:
         with self.assertRaises(RuntimeError):
-            self.check_release(STABLE, [dict(STABLE, tag_name="custom-" + TAG + "-r4", draft=True)])
+            self.check_release(STABLE, [dict(STABLE, tag_name="custom-" + TAG + "-r5", draft=True)])
 
     def test_api_error(self) -> None:
         with self.assertRaises(OSError):
@@ -87,7 +87,7 @@ class BuildTests(unittest.TestCase):
                 path.write_bytes(data)
                 assets.append({"name": path.name, "size": len(data), "state": "uploaded",
                                "digest": "sha256:" + hashlib.sha256(data).hexdigest()})
-            draft = dict(STABLE, tag_name="custom-" + TAG + "-r4", draft=True, target_commitish="sha", assets=assets)
+            draft = dict(STABLE, tag_name="custom-" + TAG + "-r5", draft=True, target_commitish="sha", assets=assets)
             verify(draft, TAG, "sha", files)
             for changes in ({"draft": False}, {"target_commitish": "other"}, {"assets": assets[:2]},
                             {"assets": [assets[0]] * 3}, {"tag_name": "other"}):

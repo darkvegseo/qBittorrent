@@ -330,11 +330,6 @@ TorrentImpl::TorrentImpl(SessionImpl *session, const lt::torrent_handle &nativeH
     , m_downloadLimit {cleanLimitValue(m_ltAddTorrentParams.download_limit)}
     , m_uploadLimit {cleanLimitValue(m_ltAddTorrentParams.upload_limit)}
 {
-    m_fileDiscoveryPending = m_isStopped && m_ltAddTorrentParams.have_pieces.empty()
-            && (m_ltAddTorrentParams.flags & lt::torrent_flags::no_verify_files);
-    // The bypass applies to the initial add only, never to a later reload.
-    m_ltAddTorrentParams.flags &= ~lt::torrent_flags::no_verify_files;
-
     if (m_ltAddTorrentParams.ti)
     {
 #if LIBTORRENT_VERSION_NUM >= 20100
@@ -1718,7 +1713,6 @@ void TorrentImpl::forceRecheck()
     if (!hasMetadata())
         return;
 
-    m_fileDiscoveryPending = false;
     m_nativeHandle.force_recheck();
 
     // We have to force update the cached state, otherwise someone will be able to get
@@ -2057,12 +2051,15 @@ void TorrentImpl::start(const TorrentOperatingMode mode)
 
     if (m_isStopped)
     {
-        m_isStopped = false;
-        // Check before allowing auto-management or a forced download. The
-        // native handle is still paused, but forceRecheck() won't call start().
-        if (m_fileDiscoveryPending)
-            forceRecheck();
+        // Manual recheck also calls start(), with a check already in progress.
+        // Queue discovery while paused, before either start mode can fetch data.
+        if (std::exchange(m_checkOnFirstStart, false) && hasMetadata() && !isChecking()
+            && (m_nativeStatus.num_pieces == 0))
+        {
+            m_nativeHandle.force_recheck();
+        }
 
+        m_isStopped = false;
         deferredRequestResumeData();
         m_session->handleTorrentStarted(this);
     }
@@ -2159,10 +2156,6 @@ void TorrentImpl::handleMoveStorageJobFinished(const Path &path, const MoveStora
 
 void TorrentImpl::handleTorrentChecked()
 {
-    // A bypassed initial disk check tells us nothing about the existing files.
-    if (m_fileDiscoveryPending)
-        return;
-
     if (!hasMetadata())
     {
         // The torrent is checked due to metadata received, but we should not process
@@ -2313,7 +2306,7 @@ void TorrentImpl::prepareResumeData(lt::add_torrent_params params)
         //   1. when it was requested at a time when the initial resume data has not yet been checked,
         //   2. when initial resume data was rejected
         // We should preserve the initial "progress" in such cases.
-        const bool needPreserveProgress = m_fileDiscoveryPending || m_hasMissingFiles
+        const bool needPreserveProgress = m_hasMissingFiles
                 || (!m_ltAddTorrentParams.have_pieces.empty() && params.have_pieces.empty());
         const bool preserveSeedMode = !m_hasMissingFiles && !hasMetadata()
                 && (m_ltAddTorrentParams.flags & lt::torrent_flags::seed_mode);
@@ -2341,7 +2334,6 @@ void TorrentImpl::prepareResumeData(lt::add_torrent_params params)
 
     // We shouldn't save upload_mode flag to allow torrent operate normally on next run
     m_ltAddTorrentParams.flags &= ~lt::torrent_flags::upload_mode;
-    m_ltAddTorrentParams.flags &= ~lt::torrent_flags::no_verify_files;
 
     LoadTorrentParams resumeData
     {

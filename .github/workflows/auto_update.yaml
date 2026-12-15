@@ -158,6 +158,12 @@ jobs:
             assets+=("$asset")
           done
           test "${#assets[@]}" = 3
+          # Avoid creating a release tag on a superseded workflow commit.
+          head_sha=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/auto-update" --jq '.object.sha')
+          if [[ "$head_sha" != "$GITHUB_SHA" ]]; then
+            echo "::error::auto-update advanced during the build. Start a new run from its current commit."
+            exit 1
+          fi
           release_id=$(gh api --method POST "repos/$GITHUB_REPOSITORY/releases" \
             -f tag_name="custom-$TAG$suffix" -f target_commitish="$GITHUB_SHA" -F draft=true \
             -f name="qBittorrent ${TAG#release-} Custom Rev. $revision (Windows x64)" \
