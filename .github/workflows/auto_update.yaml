@@ -35,9 +35,5 @@ jobs:
           path: upstream-source
           persist-credentials: false
 
-      - name: Apply custom patch
-        working-directory: upstream-source
-        run: |
-          git apply --check ../patches/qBittorrent-custom.patch
-          git apply ../patches/qBittorrent-custom.patch
-          git diff --stat
+      - name: Prepare custom build
+        run: python3 scripts/prepare-build.py "${{ steps.release.outputs.tag }}"
