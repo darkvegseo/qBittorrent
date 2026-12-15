@@ -474,10 +474,10 @@ index de39738d7..901cc13d5 100644
      testorderedset.cpp
 diff --git a/test/testcustomupdate.cpp b/test/testcustomupdate.cpp
 new file mode 100644
-index 000000000..ce339ecfd
+index 000000000..e12317523
 --- /dev/null
 +++ b/test/testcustomupdate.cpp
-@@ -0,0 +1,65 @@
+@@ -0,0 +1,66 @@
 +/* SPDX-License-Identifier: GPL-2.0-or-later */
 +
 +#include <QTest>
@@ -498,9 +498,10 @@ index 000000000..ce339ecfd
 +        for (const QString &variant : variants)
 +        {
 +            const QString name = u"qBittorrent-5.10.0-custom-x64-libtorrent-%1-setup.exe"_s.arg(variant);
++            const QString url = u"https://github.com/darkvegseo/qBittorrent/releases/download/custom-release-5.10.0/"_s + name;
 +            assets.append(QJsonObject {
 +                {u"name"_s, name}, {u"state"_s, u"uploaded"_s}, {u"digest"_s, digest}, {u"size"_s, 6},
-+                {u"browser_download_url"_s, u"https://github.com/darkvegseo/qBittorrent/releases/download/custom-release-5.10.0/"_s + name}
++                {u"browser_download_url"_s, url}
 +            });
 +        }
 +        QJsonObject release {{u"tag_name"_s, u"custom-release-5.10.0"_s}, {u"draft"_s, false},
