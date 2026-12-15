@@ -1,23 +1,25 @@
 """Convert the tagged Windows CI job into one local action per x64 build."""
 
 import json
-from pathlib import Path
 import re
 import shutil
-import subprocess
+import subprocess  # nosec B404
 import sys
 import xml.etree.ElementTree as ET
+from collections.abc import Sequence
+from pathlib import Path
+from typing import Any, cast
 
 import yaml
-
 
 ROOT = Path(__file__).resolve().parents[1]
 PATCH = ROOT / "patches/qBittorrent-custom.patch"
 
 
-def verify_patch(source, tag):
-    def git(*args):
-        return subprocess.check_output(["git", *args], cwd=source, text=True).strip()
+def verify_patch(source: Path, tag: str) -> None:
+    def git(*args: str) -> str:
+        # Use the runner Git with explicit arguments and no shell.
+        return subprocess.check_output(["git", *args], cwd=source, text=True).strip()  # nosec B603, B607
 
     if not re.fullmatch(r"release-[0-9]+\.[0-9]+\.[0-9]+", tag):
         raise ValueError("Invalid stable tag")
@@ -32,7 +34,7 @@ def verify_patch(source, tag):
     tree = ET.parse(source / "src/lang/qbittorrent_ru.ts")
     messages = tree.findall("./context[name='AdvancedSettings']/message")
     if not any(m.findtext("source") == label and m.findtext("translation") == translation
-               and not m.find("translation").get("type") for m in messages):
+               and (node := m.find("translation")) is not None and not node.get("type") for m in messages):
         raise ValueError("Missing Russian translation")
     gui = (source / "src/gui/advancedsettings.cpp").read_text(encoding="utf-8")
     session = (source / "src/base/bittorrent/sessionimpl.cpp").read_text(encoding="utf-8")
@@ -41,11 +43,11 @@ def verify_patch(source, tag):
         raise ValueError("Missing startup hash check setting")
 
 
-def windows_steps(job):
+def windows_steps(job: dict[str, Any]) -> list[dict[str, Any]]:
     steps = job["steps"]
     if not steps[0].get("uses", "").startswith("actions/checkout@"):
         raise ValueError("Expected initial checkout")
-    result = []
+    result: list[dict[str, Any]] = []
     tested = False
     for step in steps[1:]:
         if step.get("uses", "").startswith("actions/upload-artifact@"):
@@ -80,7 +82,22 @@ def windows_steps(job):
     return result
 
 
-def prepare(source, tag, output):
+def expand(value: Any, values: dict[str, Any]) -> Any:
+    if isinstance(value, dict):
+        return {key: expand(item, values) for key, item in cast(dict[str, Any], value).items()}
+    if isinstance(value, list):
+        items = cast(Sequence[Any], value)
+        return [expand(item, values) for item in items]
+    if not isinstance(value, str):
+        return value
+    result = re.sub(r"\$\{\{\s*matrix\.(\w+)\.(\w+)\s*\}\}",
+                    lambda m: str(values[m[1]][m[2]]), value)
+    if "matrix." in result:
+        raise ValueError("Unsupported matrix expression")
+    return result
+
+
+def prepare(source: Path, tag: str, output: Path) -> list[str]:
     verify_patch(source, tag)
     workflow = (source / ".github/workflows/ci_windows.yaml").read_text(encoding="utf-8")
     job = yaml.safe_load(workflow)["jobs"]["ci"]
@@ -99,25 +116,12 @@ def prepare(source, tag, output):
     for variant in variants:
         values = {"libtorrent": variant, "config": configs[0]}
 
-        def expand(value):
-            if isinstance(value, dict):
-                return {key: expand(item) for key, item in value.items()}
-            if isinstance(value, list):
-                return [expand(item) for item in value]
-            if not isinstance(value, str):
-                return value
-            result = re.sub(r"\$\{\{\s*matrix\.(\w+)\.(\w+)\s*\}\}",
-                            lambda m: str(values[m[1]][m[2]]), value)
-            if "matrix." in result:
-                raise ValueError("Unsupported matrix expression")
-            return result
-
         # Resolve matrix values before serializing, including empty build flags.
         action = {"name": "Windows CI", "description": tag,
-                  "runs": {"using": "composite", "steps": expand(steps)}}
+                  "runs": {"using": "composite", "steps": expand(steps, values)}}
         directory = output / variant["version"]
         directory.mkdir()
-        (directory / "action.yml").write_text(yaml.safe_dump(action, sort_keys=False), encoding="utf-8")
+        (directory / "action.yml").write_text(yaml.safe_dump(action, sort_keys=False), encoding="utf-8")  # pyright: ignore[reportUnknownMemberType]
     return versions
 
 

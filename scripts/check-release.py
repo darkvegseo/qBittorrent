@@ -4,20 +4,22 @@ import json
 import os
 import re
 import urllib.request
+from typing import Any
 
 
-def request(path):
+def request(path: str) -> Any:
     headers = {"User-Agent": "qBittorrent-custom-updater"}
     if token := os.getenv("GH_TOKEN"):
         headers["Authorization"] = f"Bearer {token}"
     url = f"https://api.github.com/repos/{path}"
-    with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=30) as response:
+    # The scheme and API host are fixed above.
+    with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=30) as response:  # nosec B310
         return json.load(response)
 
 
-def pending_tag(repository):
+def pending_tag(repository: str) -> str:
     release = request("qbittorrent/qBittorrent/releases/latest")
-    tag = release["tag_name"]
+    tag: str = release["tag_name"]
     if release["draft"] or release["prerelease"] or not re.fullmatch(r"release-[0-9]+\.[0-9]+\.[0-9]+", tag):
         raise ValueError(f"Unexpected upstream release: {tag}")
 
