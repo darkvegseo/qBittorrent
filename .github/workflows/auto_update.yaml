@@ -1,31 +1,15 @@
-name: Automatic stable update
+name: Isolated Rev 3 QA
 
 on:
   push:
-    branches: [auto-update]
-  workflow_dispatch:
-    inputs:
-      publish:
-        description: Publish tested installers to GitHub Releases
-        type: boolean
-        default: false
-  schedule:
-    - cron: '17 */6 * * *'
+    branches: [qa-rev3-isolated]
 
 permissions:
   contents: read
 
-concurrency:
-  group: automatic-stable-update
-  cancel-in-progress: false
-
 jobs:
   prepare:
-    if: >-
-      github.repository == 'darkvegseo/qBittorrent' &&
-      github.ref == 'refs/heads/auto-update' &&
-      (github.event_name != 'schedule' || vars.QBT_AUTO_PUBLISH == 'true') &&
-      (github.event_name != 'push' || contains(github.event.head_commit.message, '[test-update]'))
+    if: github.repository == 'darkvegseo/qBittorrent' && github.ref == 'refs/heads/qa-rev3-isolated'
     runs-on: ubuntu-latest
     outputs:
       tag: ${{ steps.release.outputs.tag }}
@@ -36,14 +20,13 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Check official release and fork
+      - name: Pin stable source and extract the published Rev 2 updater
         id: release
-        env:
-          GH_TOKEN: ${{ github.token }}
         run: |
-          tag=$(python3 scripts/check-release.py)
-          echo "tag=$tag" >> "$GITHUB_OUTPUT"
-          if [[ -z "$tag" ]]; then echo "Already published" >> "$GITHUB_STEP_SUMMARY"; fi
+          echo "tag=release-5.3.1" >> "$GITHUB_OUTPUT"
+          git fetch --no-tags --depth=1 https://github.com/darkvegseo/qBittorrent.git 5bc1d83cc2342d0d9accca21220ac667c4cb86c1
+          git show FETCH_HEAD:patches/qBittorrent-custom.patch > /tmp/rev2.patch
+          git apply --include=src/gui/customupdate.h /tmp/rev2.patch
 
       - uses: actions/checkout@v4
         if: steps.release.outputs.tag
@@ -61,7 +44,8 @@ jobs:
           source "$RUNNER_TEMP/venv/bin/activate"
           pip install PyYAML==6.0.2
           versions=$(python scripts/prepare-build.py "${{ steps.release.outputs.tag }}")
-          cp scripts/test-resume.py windows-actions/
+          cp scripts/test-resume.py scripts/qa-update.cpp windows-actions/
+          cp src/gui/customupdate.h windows-actions/rev2.h
           echo "versions=$versions" >> "$GITHUB_OUTPUT"
           echo "sha=$(git -C upstream-source rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
@@ -113,62 +97,15 @@ jobs:
           if-no-files-found: error
           overwrite: true
 
-  publish:
-    needs: [prepare, build]
-    if: >-
-      success() && needs.prepare.result == 'success' && needs.build.result == 'success' &&
-      needs.prepare.outputs.tag != '' && vars.QBT_AUTO_PUBLISH == 'true' &&
-      (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.publish))
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-          sparse-checkout: scripts
-
-      - uses: actions/download-artifact@v4
-        with:
-          pattern: installer-*
-          path: installers
-
-      - name: Verify all installers and publish together
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ needs.prepare.outputs.tag }}
-          UPSTREAM_SHA: ${{ needs.prepare.outputs.sha }}
-          VERSIONS: ${{ needs.prepare.outputs.versions }}
+      - name: Compile isolated updater test adapter
+        if: matrix.version == '2.0.15'
         run: |
-          pending=$(python3 scripts/check-release.py)
-          if [[ "$pending" != "$TAG" ]]; then
-            echo "Already published or superseded"
-            exit 0
-          fi
-          revision=$(python3 -c 'import runpy, sys; print(runpy.run_path("scripts/check-release.py")["revision"](sys.argv[1]))' "$TAG")
-          suffix=""
-          if (( revision > 1 )); then suffix="-r$revision"; fi
-          assets=()
-          for version in $(jq -r '.[]' <<< "$VERSIONS"); do
-            file="installers/installer-$version/qBittorrent-CI_Windows-x64_libtorrent-$version-setup.exe"
-            test -s "$file"
-            test "$(head -c 2 "$file")" = MZ
-            asset="qBittorrent-${TAG#release-}-custom$suffix-x64-libtorrent-$version-setup.exe"
-            cp "$file" "$asset"
-            assets+=("$asset")
-          done
-          test "${#assets[@]}" = 3
-          release_id=$(gh api --method POST "repos/$GITHUB_REPOSITORY/releases" \
-            -f tag_name="custom-$TAG$suffix" -f target_commitish="$GITHUB_SHA" -F draft=true \
-            -f name="qBittorrent ${TAG#release-} Custom Rev. $revision (Windows x64)" \
-            -f body="Upstream $TAG ($UPSTREAM_SHA). Custom update notifications, matching libtorrent installers and SHA-256 verification. Optional startup hash check skipping and Russian translation." \
-            --jq '.id')
-          [[ "$release_id" =~ ^[0-9]+$ ]]
-          for asset in "${assets[@]}"; do
-            curl --fail --silent --show-error --output /dev/null \
-              -H "Authorization: Bearer $GH_TOKEN" -H "Content-Type: application/octet-stream" \
-              --data-binary "@$asset" \
-              "https://uploads.github.com/repos/$GITHUB_REPOSITORY/releases/$release_id/assets?name=$asset"
-          done
-          python3 scripts/verify-draft.py "$release_id" "${assets[@]}"
-          gh api --method PATCH "repos/$GITHUB_REPOSITORY/releases/$release_id" -F draft=false --silent
+          $qt = $env:Qt_ROOT_DIR
+          cl /nologo /std:c++20 /permissive- /Zc:__cplusplus /EHsc /MD /utf-8 /Isrc /I"$qt/include" /I"$qt/include/QtCore" /I"$qt/include/QtNetwork" custom-ci/qa-update.cpp /Fe:qa-update.exe /link /LIBPATH:"$qt/lib" Qt6Core.lib Qt6Network.lib
+
+      - uses: actions/upload-artifact@v4
+        if: matrix.version == '2.0.15'
+        with:
+          name: qa-update
+          path: qa-update.exe
+          if-no-files-found: error
