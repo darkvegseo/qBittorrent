@@ -148,10 +148,10 @@ index 0cc420205..0d4a2b602 100644
      QLineEdit m_lineEditAppInstanceName, m_lineEditAnnounceIP, m_lineEditDHTBootstrapNodes, m_lineEditWebTorrentSTUNServer;
 diff --git a/src/gui/customupdate.h b/src/gui/customupdate.h
 new file mode 100644
-index 000000000..2b09cd7b4
+index 000000000..a01667ec1
 --- /dev/null
 +++ b/src/gui/customupdate.h
-@@ -0,0 +1,80 @@
+@@ -0,0 +1,96 @@
 +/* SPDX-License-Identifier: GPL-2.0-or-later */
 +
 +#pragma once
@@ -167,6 +167,8 @@ index 000000000..2b09cd7b4
 +namespace CustomUpdate
 +{
 +    using Version = Utils::Version<4, 3>;
++    // Stamped by prepare-build.py for each upstream tag.
++    inline constexpr int BUILD_REVISION = 2;
 +    inline constexpr qint64 MAX_SIZE = 128 * 1024 * 1024;
 +
 +    struct Installer
@@ -177,6 +179,12 @@ index 000000000..2b09cd7b4
 +        QByteArray sha256;
 +        qint64 size = 0;
 +        bool error = false;
++        int revision = 1;
++
++        QString suffix() const
++        {
++            return (revision > 1) ? u"-r%1"_s.arg(revision) : QString();
++        }
 +
 +        bool verified(const QByteArray &data) const
 +        {
@@ -185,11 +193,12 @@ index 000000000..2b09cd7b4
 +        }
 +    };
 +
-+    inline Installer select(const QJsonArray &releases, const Version &current, const QString &libtorrent)
++    inline Installer select(const QJsonArray &releases, const Version &current, const QString &libtorrent, const int currentRevision = 1)
 +    {
-+        static const QRegularExpression tagPattern {uR"(\Acustom-release-([0-9]+\.[0-9]+\.[0-9]+)\z)"_s};
++        static const QRegularExpression tagPattern {uR"(\Acustom-release-([0-9]+\.[0-9]+\.[0-9]+)(?:-r([1-9][0-9]*))?\z)"_s};
 +        static const QRegularExpression hashPattern {uR"(\Asha256:[0-9a-f]{64}\z)"_s};
 +        Version newest;
++        int newestRevision = 1;
 +        QJsonArray assets;
 +        for (const auto &entry : releases)
 +        {
@@ -200,22 +209,29 @@ index 000000000..2b09cd7b4
 +            if (!match.hasMatch())
 +                continue;
 +            const Version version {match.captured(1)};
-+            if (version.isValid() && (version > newest) && (version.toString() == match.captured(1)))
++            const int revision = match.hasCaptured(2) ? match.captured(2).toInt() : 1;
++            if (match.hasCaptured(2) && (revision < 2))
++                continue;
++            if (version.isValid() && (version.toString() == match.captured(1))
++                && ((version > newest) || ((version == newest) && (revision > newestRevision))))
 +            {
 +                newest = version;
++                newestRevision = revision;
 +                assets = release.value(u"assets").toArray();
 +            }
 +        }
 +
 +        Installer result;
 +        result.error = !newest.isValid();
-+        if (newest <= current)
++        if ((newest < current) || ((newest == current) && (newestRevision <= currentRevision)))
 +            return result;
 +
 +        result.error = true;
-+        const QString name = u"qBittorrent-%1-custom-x64-libtorrent-%2-setup.exe"_s.arg(newest.toString(), libtorrent);
-+        const QString url = u"https://github.com/darkvegseo/qBittorrent/releases/download/custom-release-%1/%2"_s
-+            .arg(newest.toString(), name);
++        result.revision = newestRevision;
++        const QString name = u"qBittorrent-%1-custom%2-x64-libtorrent-%3-setup.exe"_s
++            .arg(newest.toString(), result.suffix(), libtorrent);
++        const QString url = u"https://github.com/darkvegseo/qBittorrent/releases/download/custom-release-%1%2/%3"_s
++            .arg(newest.toString(), result.suffix(), name);
 +        for (const auto &entry : assets)
 +        {
 +            const QJsonObject asset = entry.toObject();
@@ -227,32 +243,36 @@ index 000000000..2b09cd7b4
 +                || (asset.value(u"browser_download_url").toString() != url)
 +                || (size <= 0) || (size > MAX_SIZE) || !hashPattern.match(digest).hasMatch())
 +                return result;
-+            return {newest, name, url, digest.mid(7).toLatin1(), size, false};
++            return {newest, name, url, digest.mid(7).toLatin1(), size, false, newestRevision};
 +        }
 +        return result;
 +    }
 +}
 diff --git a/src/gui/mainwindow.cpp b/src/gui/mainwindow.cpp
-index f78787ee5..9f4c1da6d 100644
+index f78787ee5..72a8877a9 100644
 --- a/src/gui/mainwindow.cpp
 +++ b/src/gui/mainwindow.cpp
-@@ -1718,9 +1718,14 @@ void MainWindow::handleUpdateCheckFinished(ProgramUpdater *updater, const bool i
+@@ -1718,9 +1718,17 @@ void MainWindow::handleUpdateCheckFinished(ProgramUpdater *updater, const bool i
      const ProgramUpdater::Version newVersion = updater->getNewVersion();
      if (newVersion.isValid())
      {
 +#ifdef Q_OS_WIN
-+        const QString changelog = u"https://github.com/darkvegseo/qBittorrent/releases/tag/custom-release-"_s + newVersion.toString();
++        const QString changelog = u"https://github.com/darkvegseo/qBittorrent/releases/tag/custom-release-"_s
++            + newVersion.toString() + updater->revisionSuffix();
++        const QString displayVersion = u"%1 Custom Rev. %2"_s.arg(newVersion.toString()).arg(updater->newRevision());
 +#else
 +        const QString changelog = u"https://www.qbittorrent.org/news"_s;
++        const QString displayVersion = newVersion.toString();
 +#endif
          const QString msg {tr("A new version is available.") + u"<br/>"
-             + tr("Do you want to download %1?").arg(newVersion.toString()) + u"<br/><br/>"
+-            + tr("Do you want to download %1?").arg(newVersion.toString()) + u"<br/><br/>"
 -            + u"<a href=\"https://www.qbittorrent.org/news\">%1</a>"_s.arg(tr("Open changelog..."))};
++            + tr("Do you want to download %1?").arg(displayVersion) + u"<br/><br/>"
 +            + u"<a href=\"%1\">%2</a>"_s.arg(changelog, tr("Open changelog..."))};
          auto *msgBox = new QMessageBox {QMessageBox::Question, tr("qBittorrent Update Available"), msg
              , (QMessageBox::Yes | QMessageBox::No), this};
          msgBox->setAttribute(Qt::WA_DeleteOnClose);
-@@ -1742,7 +1747,7 @@ void MainWindow::handleUpdateCheckFinished(ProgramUpdater *updater, const bool i
+@@ -1742,7 +1750,7 @@ void MainWindow::handleUpdateCheckFinished(ProgramUpdater *updater, const bool i
          if (invokedByUser)
          {
              auto *msgBox = new QMessageBox {QMessageBox::Information, u"qBittorrent"_s
@@ -262,7 +282,7 @@ index f78787ee5..9f4c1da6d 100644
              msgBox->setAttribute(Qt::WA_DeleteOnClose);
              msgBox->setWindowModality(Qt::NonModal);
 diff --git a/src/gui/programupdater.cpp b/src/gui/programupdater.cpp
-index bc193d422..df085ebb5 100644
+index bc193d422..4239b1266 100644
 --- a/src/gui/programupdater.cpp
 +++ b/src/gui/programupdater.cpp
 @@ -48,6 +48,96 @@
@@ -290,7 +310,7 @@ index bc193d422..df085ebb5 100644
 +        {
 +            const Version current {QBT_VERSION_MAJOR, QBT_VERSION_MINOR, QBT_VERSION_BUGFIX, QBT_VERSION_BUILD};
 +            const QString libtorrent = Version(LIBTORRENT_VERSION_MAJOR, LIBTORRENT_VERSION_MINOR, LIBTORRENT_VERSION_TINY).toString();
-+            m_installer = CustomUpdate::select(json.array(), current, libtorrent);
++            m_installer = CustomUpdate::select(json.array(), current, libtorrent, CustomUpdate::BUILD_REVISION);
 +        }
 +        else
 +        {
@@ -368,7 +388,7 @@ index bc193d422..df085ebb5 100644
  }
 +#endif
 diff --git a/src/gui/programupdater.h b/src/gui/programupdater.h
-index 8811ee5dd..886ab11f5 100644
+index 8811ee5dd..ea985c388 100644
 --- a/src/gui/programupdater.h
 +++ b/src/gui/programupdater.h
 @@ -34,6 +34,10 @@
@@ -382,11 +402,13 @@ index 8811ee5dd..886ab11f5 100644
  namespace Net
  {
      struct DownloadResult;
-@@ -51,11 +55,21 @@ public:
+@@ -51,11 +55,23 @@ public:
 
      void checkForUpdates();
      Version getNewVersion() const;
 +#ifdef Q_OS_WIN
++    int newRevision() const { return m_installer.revision; }
++    QString revisionSuffix() const { return m_installer.suffix(); }
 +    void updateProgram() const;
 +    QString checkError() const;
 +#else
@@ -404,7 +426,7 @@ index 8811ee5dd..886ab11f5 100644
  private slots:
      void fallbackDownloadFinished(const Net::DownloadResult &result, Version &version);
 
-@@ -72,4 +86,5 @@ private:
+@@ -72,4 +88,5 @@ private:
      int m_pendingRequestCount = 0;
      Version m_qbtMainVersion;
      Version m_qbtBackupVersion;
@@ -474,10 +496,10 @@ index de39738d7..901cc13d5 100644
      testorderedset.cpp
 diff --git a/test/testcustomupdate.cpp b/test/testcustomupdate.cpp
 new file mode 100644
-index 000000000..e12317523
+index 000000000..a2824bdf1
 --- /dev/null
 +++ b/test/testcustomupdate.cpp
-@@ -0,0 +1,66 @@
+@@ -0,0 +1,90 @@
 +/* SPDX-License-Identifier: GPL-2.0-or-later */
 +
 +#include <QTest>
@@ -523,6 +545,30 @@ index 000000000..e12317523
 +
 +        const QString variant = variants.first();
 +        QVERIFY(CustomUpdate::select({release}, current, u"1.2.19"_s).error);
++        const auto revised = [&](const int revision)
++        {
++            auto copy = release;
++            const QString suffix = u"-r%1"_s.arg(revision);
++            auto asset = assets.first().toObject();
++            const QString name = asset.value(u"name").toString().replace(u"custom-x64"_s, u"custom%1-x64"_s.arg(suffix));
++            const QString tag = u"custom-release-5.10.0"_s + suffix;
++            const QString url = u"https://github.com/darkvegseo/qBittorrent/releases/download/%1/%2"_s.arg(tag, name);
++            asset[u"name"_s] = name;
++            asset[u"browser_download_url"_s] = url;
++            copy[u"tag_name"_s] = tag;
++            copy[u"assets"_s] = QJsonArray {asset};
++            return copy;
++        };
++        const CustomUpdate::Version base {5, 10, 0};
++        const auto second = CustomUpdate::select({release, revised(2)}, base, variant, 1);
++        QVERIFY(second.version == base && second.revision == 2 && second.verified(data));
++        QVERIFY(second.url.contains(u"custom-release-5.10.0-r2/"_s));
++        QVERIFY(!CustomUpdate::select({revised(2), release}, base, variant, 2).version.isValid());
++        QVERIFY(!CustomUpdate::select({revised(2)}, base, variant, 3).version.isValid());
++        const auto next = CustomUpdate::select({revised(10), revised(3), release}, base, variant, 2);
++        QVERIFY(next.version == base && next.revision == 10 && next.verified(data));
++        QVERIFY(CustomUpdate::select({release}, current, variant, 10).version == base);
++        QVERIFY(!CustomUpdate::select({revised(10)}, {5, 10, 1}, variant, 1).version.isValid());
 +        for (const auto &key : {u"draft"_s, u"prerelease"_s})
 +        {
 +            auto ignored = release;

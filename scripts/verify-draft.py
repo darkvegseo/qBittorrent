@@ -7,12 +7,13 @@ import sys
 from pathlib import Path
 from typing import Any
 
-request = runpy.run_path(str(Path(__file__).with_name("check-release.py")))["request"]
+checker = runpy.run_path(str(Path(__file__).with_name("check-release.py")))
+request = checker["request"]
 
 
 def verify(draft: dict[str, Any], tag: str, commit: str, files: list[Path]) -> None:
     if (draft["draft"] is not True or draft["prerelease"] is not False
-            or draft["tag_name"] != f"custom-{tag}" or draft["target_commitish"] != commit):
+            or draft["tag_name"] != checker["custom_tag"](tag) or draft["target_commitish"] != commit):
         raise ValueError("Unexpected release draft")
     expected = {path.name: path for path in files}
     assets = draft["assets"]

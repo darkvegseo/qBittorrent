@@ -141,20 +141,23 @@ jobs:
             echo "Already published or superseded"
             exit 0
           fi
+          revision=$(python3 -c 'import runpy, sys; print(runpy.run_path("scripts/check-release.py")["revision"](sys.argv[1]))' "$TAG")
+          suffix=""
+          if (( revision > 1 )); then suffix="-r$revision"; fi
           assets=()
           for version in $(jq -r '.[]' <<< "$VERSIONS"); do
             file="installers/installer-$version/qBittorrent-CI_Windows-x64_libtorrent-$version-setup.exe"
             test -s "$file"
             test "$(head -c 2 "$file")" = MZ
-            asset="qBittorrent-${TAG#release-}-custom-x64-libtorrent-$version-setup.exe"
+            asset="qBittorrent-${TAG#release-}-custom$suffix-x64-libtorrent-$version-setup.exe"
             cp "$file" "$asset"
             assets+=("$asset")
           done
           test "${#assets[@]}" = 3
           release_id=$(gh api --method POST "repos/$GITHUB_REPOSITORY/releases" \
-            -f tag_name="custom-$TAG" -f target_commitish="$GITHUB_SHA" -F draft=true \
-            -f name="qBittorrent ${TAG#release-} Custom (Windows x64)" \
-            -f body="Upstream $TAG ($UPSTREAM_SHA). Optional startup hash check skipping, with Russian translation." \
+            -f tag_name="custom-$TAG$suffix" -f target_commitish="$GITHUB_SHA" -F draft=true \
+            -f name="qBittorrent ${TAG#release-} Custom Rev. $revision (Windows x64)" \
+            -f body="Upstream $TAG ($UPSTREAM_SHA). Custom update notifications, matching libtorrent installers and SHA-256 verification. Optional startup hash check skipping and Russian translation." \
             --jq '.id')
           [[ "$release_id" =~ ^[0-9]+$ ]]
           for asset in "${assets[@]}"; do

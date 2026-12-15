@@ -2,9 +2,10 @@
 
 import json
 import re
-import shutil
+import runpy
 import subprocess  # nosec B404
 import sys
+import tempfile
 import xml.etree.ElementTree as ET
 from collections.abc import Sequence
 from pathlib import Path
@@ -16,7 +17,16 @@ ROOT = Path(__file__).resolve().parents[1]
 PATCH = ROOT / "patches/qBittorrent-custom.patch"
 
 
-def verify_patch(source: Path, tag: str) -> None:
+def stamped_patch(tag: str) -> bytes:
+    revision = runpy.run_path(str(ROOT / "scripts/check-release.py"))["revision"](tag)
+    patch, count = re.subn(rb"(\+    inline constexpr int BUILD_REVISION = )\d+;",
+                           lambda m: m[1] + str(revision).encode() + b";", PATCH.read_bytes())
+    if count != 1:
+        raise ValueError("Expected one Custom revision marker")
+    return patch
+
+
+def verify_patch(source: Path, tag: str, patch: Path) -> None:
     def git(*args: str) -> str:
         # Use the runner Git with explicit arguments and no shell.
         return subprocess.check_output(["git", *args], cwd=source, text=True).strip()  # nosec B603, B607
@@ -25,8 +35,8 @@ def verify_patch(source: Path, tag: str) -> None:
         raise ValueError("Invalid stable tag")
     if git("rev-parse", "HEAD") != git("rev-parse", f"refs/tags/{tag}^{{commit}}"):
         raise ValueError("Checkout does not match the release tag")
-    git("apply", "--check", str(PATCH))
-    git("apply", str(PATCH))
+    git("apply", "--check", str(patch))
+    git("apply", str(patch))
     git("diff", "--check")
 
     label = "Skip automatic hash check on startup"
@@ -108,7 +118,11 @@ def expand(value: Any, values: dict[str, Any]) -> Any:
 
 
 def prepare(source: Path, tag: str, output: Path) -> list[str]:
-    verify_patch(source, tag)
+    content = stamped_patch(tag)
+    with tempfile.TemporaryDirectory() as directory:
+        patch = Path(directory) / "custom.patch"
+        patch.write_bytes(content)
+        verify_patch(source, tag, patch)
     workflow = (source / ".github/workflows/ci_windows.yaml").read_text(encoding="utf-8")
     job = yaml.safe_load(workflow)["jobs"]["ci"]
     matrix = job["strategy"]["matrix"]
@@ -122,7 +136,7 @@ def prepare(source: Path, tag: str, output: Path) -> list[str]:
     env = "".join(f'"{key}={value}" >> $env:GITHUB_ENV\n' for key, value in job["env"].items())
     steps = [{"name": "Set upstream paths", "shell": "pwsh", "run": env}, *windows_steps(job)]
     output.mkdir()
-    shutil.copyfile(PATCH, output / "custom.patch")
+    (output / "custom.patch").write_bytes(content)
     for variant in variants:
         values = {"libtorrent": variant, "config": configs[0]}
 

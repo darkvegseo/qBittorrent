@@ -17,6 +17,16 @@ def request(path: str) -> Any:
         return json.load(response)
 
 
+def revision(tag: str) -> int:
+    # First builds of future stable versions start at revision 1.
+    return {"release-5.3.1": 2}.get(tag, 1)
+
+
+def custom_tag(tag: str) -> str:
+    number = revision(tag)
+    return f"custom-{tag}" + (f"-r{number}" if number > 1 else "")
+
+
 def pending_tag(repository: str) -> str:
     release = request("qbittorrent/qBittorrent/releases/latest")
     tag: str = release["tag_name"]
@@ -28,10 +38,15 @@ def pending_tag(repository: str) -> str:
     while True:
         releases = request(f"{repository}/releases?per_page=100&page={page}")
         for item in releases:
-            if item["tag_name"] in (tag, f"custom-{tag}"):
+            match = re.fullmatch(rf"custom-{re.escape(tag)}(?:-r([1-9][0-9]*))?", item["tag_name"])
+            if not match and item["tag_name"] != tag:
+                continue
+            number = int(match[1]) if match and match[1] else 1
+            if number >= revision(tag):
                 if item["draft"]:
                     raise RuntimeError(f"Review existing draft: {item['tag_name']}")
-                return ""
+                if not item["prerelease"]:
+                    return ""
         if len(releases) < 100:
             return tag
         page += 1
