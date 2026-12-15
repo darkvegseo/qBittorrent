@@ -1,16 +1,22 @@
 diff --git a/src/base/bittorrent/sessionimpl.cpp b/src/base/bittorrent/sessionimpl.cpp
-index a20368730..a8ced2239 100644
+index a20368730..e2372acfe 100644
 --- a/src/base/bittorrent/sessionimpl.cpp
 +++ b/src/base/bittorrent/sessionimpl.cpp
-@@ -1721,6 +1721,12 @@ void SessionImpl::processNextResumeData(ResumeSessionContext *context)
+@@ -1721,6 +1721,18 @@ void SessionImpl::processNextResumeData(ResumeSessionContext *context)
      resumeData.ltAddTorrentParams.storage = customStorageConstructor;
  #endif
 
-+            // Skip automatic file verification on startup if enabled.
-+    if (Preferences::instance()->skipHashCheckOnStartup())
-+        resumeData.ltAddTorrentParams.flags |= lt::torrent_flags::no_verify_files;
-+    else
-+        resumeData.ltAddTorrentParams.flags &= ~lt::torrent_flags::no_verify_files;
++    // A stopped or incomplete torrent may need to discover files on resume.
++    // Bypassing the disk check would make libtorrent trust an empty piece map.
++    auto &startupParams = resumeData.ltAddTorrentParams;
++    if (Preferences::instance()->skipHashCheckOnStartup() && !resumeData.stopped
++        && startupParams.ti && startupParams.ti->is_valid()
++        && !startupParams.have_pieces.empty()
++        && (startupParams.have_pieces.size() == startupParams.ti->num_pieces())
++        && startupParams.have_pieces.all_set() && startupParams.unfinished_pieces.empty())
++    {
++        startupParams.flags |= lt::torrent_flags::no_verify_files;
++    }
 +
      qDebug() << "Starting up torrent" << torrentID.toString() << "...";
      m_nativeSession->async_add_torrent(resumeData.ltAddTorrentParams);
@@ -168,7 +174,7 @@ index 000000000..a01667ec1
 +{
 +    using Version = Utils::Version<4, 3>;
 +    // Stamped by prepare-build.py for each upstream tag.
-+    inline constexpr int BUILD_REVISION = 2;
++    inline constexpr int BUILD_REVISION = 3;
 +    inline constexpr qint64 MAX_SIZE = 128 * 1024 * 1024;
 +
 +    struct Installer

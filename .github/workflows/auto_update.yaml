@@ -61,6 +61,7 @@ jobs:
           source "$RUNNER_TEMP/venv/bin/activate"
           pip install PyYAML==6.0.2
           versions=$(python scripts/prepare-build.py "${{ steps.release.outputs.tag }}")
+          cp scripts/test-resume.py windows-actions/
           echo "versions=$versions" >> "$GITHUB_OUTPUT"
           echo "sha=$(git -C upstream-source rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
@@ -101,6 +102,9 @@ jobs:
           Copy-Item "custom-ci/${{ matrix.version }}/action.yml" custom-ci/action.yml
 
       - uses: ./custom-ci
+
+      - name: Test restored torrents in an isolated profile
+        run: python custom-ci/test-resume.py upload/qBittorrent/qbittorrent.exe
 
       - uses: actions/upload-artifact@v4
         with:

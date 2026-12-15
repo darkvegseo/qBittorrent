@@ -1721,11 +1721,17 @@ void SessionImpl::processNextResumeData(ResumeSessionContext *context)
     resumeData.ltAddTorrentParams.storage = customStorageConstructor;
 #endif
 
-            // Skip automatic file verification on startup if enabled.
-    if (Preferences::instance()->skipHashCheckOnStartup())
-        resumeData.ltAddTorrentParams.flags |= lt::torrent_flags::no_verify_files;
-    else
-        resumeData.ltAddTorrentParams.flags &= ~lt::torrent_flags::no_verify_files;
+    // A stopped or incomplete torrent may need to discover files on resume.
+    // Bypassing the disk check would make libtorrent trust an empty piece map.
+    auto &startupParams = resumeData.ltAddTorrentParams;
+    if (Preferences::instance()->skipHashCheckOnStartup() && !resumeData.stopped
+        && startupParams.ti && startupParams.ti->is_valid()
+        && !startupParams.have_pieces.empty()
+        && (startupParams.have_pieces.size() == startupParams.ti->num_pieces())
+        && startupParams.have_pieces.all_set() && startupParams.unfinished_pieces.empty())
+    {
+        startupParams.flags |= lt::torrent_flags::no_verify_files;
+    }
 
     qDebug() << "Starting up torrent" << torrentID.toString() << "...";
     m_nativeSession->async_add_torrent(resumeData.ltAddTorrentParams);
