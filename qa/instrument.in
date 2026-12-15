@@ -1,0 +1,54 @@
+from pathlib import Path
+p=Path("src/gui/programupdater.cpp")
+s=p.read_text(encoding="utf-8").replace("#include <QFileDialog>", """#include <QFileDialog>
+#include <QApplication>
+#include <QTimer>
+#include <QPushButton>
+#include <QFile>
+static void trace(const QString &line)
+{
+    QFile out(qEnvironmentVariable("QA_LOG"));
+    if (out.open(QIODevice::Append)) out.write(line.toUtf8() + '\\n');
+}""")
+s=s.replace('    Net::DownloadRequest request {u"https://api.github', '''    trace(u"start"_s);
+    Net::DownloadRequest bad {u"https://127.0.0.1:38399/"_s};
+    bad.strictTLS(true);
+    Net::DownloadManager::instance()->download(bad, false, qApp, [](const Net::DownloadResult &r)
+    {
+        trace((r.status == Net::DownloadStatus::Failed ? u"rejected: "_s : u"unexpected TLS success: "_s) + r.errorString);
+    });
+    Net::DownloadRequest request {u"https://api.github''')
+s=s.replace("            m_installer = CustomUpdate::select(json.array(), current, libtorrent);",'''            m_installer = CustomUpdate::select(json.array(), current, libtorrent);
+            if (!m_installer.error && !m_installer.version.isValid()) trace(u"current skipped"_s);
+            m_installer = CustomUpdate::select(json.array(), Version(5, 3, 0), libtorrent);
+            trace(m_installer.url);''')
+s=s.replace('        emit updateCheckFinished();','''        trace(result.errorString);
+        QTimer::singleShot(300, qApp, []()
+        {
+            for (auto *widget : QApplication::topLevelWidgets())
+            {
+                auto *box = qobject_cast<QMessageBox *>(widget);
+                if (box && box->isVisible() && box->button(QMessageBox::Yes) && box->text().contains(u"custom-release-5.3.1"))
+                {
+                    trace(box->windowTitle());
+                    trace(box->text());
+                    box->button(QMessageBox::Yes)->click();
+                    return;
+                }
+            }
+        });
+        emit updateCheckFinished();''',1)
+s=s.replace('        if (!installer.verified(result.data))','''        QByteArray corrupt = result.data;
+        if (corrupt.size() > 5)
+        {
+            corrupt[4] = static_cast<char>(corrupt.at(4) ^ 1);
+            if (!installer.verified(corrupt)) trace(u"damaged rejected"_s);
+        }
+        if (!installer.verified(result.data))''')
+a=s.index("        const QString path = QFileDialog")
+b=s.index("        if (path.isEmpty())",a)
+s=s[:a]+'''        const QString path = qEnvironmentVariable("QA_OUT") + u'/' + installer.name;
+'''+s[b:]
+s=s.replace('        Utils::OS::applyMarkOfTheWeb(Path(path), installer.url);','''        Utils::OS::applyMarkOfTheWeb(Path(path), installer.url);
+        trace(u"file verified and saved"_s);''')
+p.write_text(s,encoding="utf-8")

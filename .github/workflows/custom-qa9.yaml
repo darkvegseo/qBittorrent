@@ -1,0 +1,99 @@
+name: Isolated Custom update QA
+
+on:
+  push:
+    branches: [custom-qa9]
+
+permissions:
+  contents: read
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.release.outputs.tag }}
+      sha: ${{ steps.prepare.outputs.sha }}
+      versions: ${{ steps.prepare.outputs.versions }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Test pinned upstream without publishing
+        id: release
+        run: echo "tag=release-5.3.1" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@v4
+        if: steps.release.outputs.tag
+        with:
+          repository: qbittorrent/qBittorrent
+          ref: refs/tags/${{ steps.release.outputs.tag }}
+          path: upstream-source
+          persist-credentials: false
+
+      - name: Validate patch and extract official Windows steps
+        if: steps.release.outputs.tag
+        id: prepare
+        run: |
+          python3 -m venv "$RUNNER_TEMP/venv"
+          source "$RUNNER_TEMP/venv/bin/activate"
+          pip install PyYAML==6.0.2
+          versions=$(python scripts/prepare-build.py "${{ steps.release.outputs.tag }}")
+          python - <<'PY'
+          import yaml, pathlib
+          for p in pathlib.Path('windows-actions').glob('*/action.yml'):
+              doc = yaml.safe_load(p.read_text())
+              steps = doc['runs']['steps']
+              assert steps[-1]['name'] == 'Create installer'
+              doc['runs']['steps'] = steps[:-2]
+              p.write_text(yaml.safe_dump(doc, sort_keys=False))
+          PY
+          echo "versions=$versions" >> "$GITHUB_OUTPUT"
+          echo "sha=$(git -C upstream-source rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@v4
+        if: steps.release.outputs.tag
+        with:
+          name: windows-actions
+          path: windows-actions/
+          if-no-files-found: error
+          overwrite: true
+
+  build:
+    needs: prepare
+    if: needs.prepare.outputs.tag != ''
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        version: ${{ fromJSON(needs.prepare.outputs.versions) }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: qbittorrent/qBittorrent
+          ref: ${{ needs.prepare.outputs.sha }}
+          persist-credentials: false
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-actions
+          path: custom-ci
+
+      - name: Apply verified patch and select build
+        run: |
+          git apply --check custom-ci/custom.patch
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          git apply custom-ci/custom.patch
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Copy-Item "custom-ci/${{ matrix.version }}/action.yml" custom-ci/action.yml
+
+      - uses: actions/checkout@v4
+        with:
+          path: qa-code
+          persist-credentials: false
+          sparse-checkout: qa
+      - run: python qa-code/qa/instrument.in
+      - uses: ./custom-ci
+      - run: python -X utf8 qa-code/qa/live.in ${{ matrix.version }}
+        env:
+          PYTHONIOENCODING: utf-8

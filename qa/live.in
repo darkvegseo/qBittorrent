@@ -1,0 +1,59 @@
+from pathlib import Path
+import subprocess as sp, tempfile, time, os, sys, ssl, threading, socket, hashlib, json, urllib.request
+root=Path(tempfile.mkdtemp())
+profile=root/"qBittorrent/config"
+profile.mkdir(parents=True)
+(profile/"qBittorrent.ini").write_text(r"""[Meta]
+MigrationVersion=12
+[Preferences]
+General\Locale=ru_RU
+Advanced\updateCheck=true
+[Network]
+PortForwardingEnabled=false
+[BitTorrent]
+Session\DHTEnabled=false
+Session\PeXEnabled=false
+Session\LSDEnabled=false
+""")
+log=root/"trace.txt"
+os.environ.update(QA_LOG=str(log),QA_OUT=str(root))
+sp.run(["openssl","req","-new","-x509","-newkey","rsa:2048","-nodes","-days","1","-subj","/CN=127.0.0.1","-addext","subjectAltName=IP:127.0.0.1","-keyout",str(root/"key"),"-out",str(root/"cert")],check=True,stderr=sp.PIPE)
+ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+ctx.load_cert_chain(root/"cert",root/"key")
+srv=socket.socket()
+srv.bind(("127.0.0.1",38399))
+srv.listen()
+seen=[]
+def serve():
+    while True:
+        c,_=srv.accept()
+        try:
+            with ctx.wrap_socket(c,server_side=True) as conn:
+                conn.settimeout(4)
+                if conn.recv(200):
+                    seen.append("accepted")
+                    conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nOK")
+        except OSError as e:
+            seen.append(str(e))
+threading.Thread(target=serve,daemon=True).start()
+app=Path("upload/qBittorrent/qbittorrent.exe").resolve()
+proc=sp.Popen([str(app),"--profile="+str(root),"--confirm-legal-notice"],cwd=app.parent)
+try:
+    for _ in range(120):
+        text=log.read_text(encoding="utf-8") if log.exists() else ""
+        if "file verified and saved" in text and "rejected:" in text: break
+        if proc.poll() is not None: break
+        time.sleep(1)
+    print(text,seen)
+    assert seen and "accepted" not in seen and "rejected:" in text
+    assert "current skipped" in text and "damaged rejected" in text and "file verified and saved" in text
+    assert "Доступно обновление qBittorrent" in text
+    name="qBittorrent-5.3.1-custom-x64-libtorrent-"+sys.argv[1]+"-setup.exe"
+    release=json.load(urllib.request.urlopen("https://api.github.com/repos/darkvegseo/qBittorrent/releases/tags/custom-release-5.3.1",timeout=30))
+    asset=next(a for a in release["assets"] if a["name"]==name)
+    digest="sha256:"+hashlib.sha256((root/name).read_bytes()).hexdigest()
+    print(name,digest)
+    assert digest==asset["digest"]
+finally:
+    if proc.poll() is None: proc.terminate()
+    proc.wait()
