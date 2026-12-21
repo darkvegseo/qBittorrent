@@ -1,0 +1,102 @@
+name: Rev 6 isolated Windows tests
+on:
+  push:
+    branches: [dev/rev6-partfile]
+permissions:
+  contents: read
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.release.outputs.tag }}
+      sha: ${{ steps.prepare.outputs.sha }}
+      versions: ${{ steps.prepare.outputs.versions }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - id: release
+        run: echo 'tag=release-5.3.1' >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@v4
+        if: steps.release.outputs.tag
+        with:
+          repository: qbittorrent/qBittorrent
+          ref: refs/tags/${{ steps.release.outputs.tag }}
+          path: upstream-source
+          persist-credentials: false
+
+      - name: Validate patch and extract official Windows steps
+        if: steps.release.outputs.tag
+        id: prepare
+        run: |
+          python3 -m venv "$RUNNER_TEMP/venv"
+          source "$RUNNER_TEMP/venv/bin/activate"
+          pip install PyYAML==6.0.2
+          python scripts/test-auto-update.py
+          versions=$(python scripts/prepare-build.py "${{ steps.release.outputs.tag }}")
+          cp scripts/test-resume.py scripts/test-partfile.py windows-actions/
+          echo "versions=$versions" >> "$GITHUB_OUTPUT"
+          echo "sha=$(git -C upstream-source rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@v4
+        if: steps.release.outputs.tag
+        with:
+          name: windows-actions
+          path: windows-actions/
+          if-no-files-found: error
+          overwrite: true
+
+  build:
+    needs: prepare
+    if: needs.prepare.outputs.tag != ''
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        version: ${{ fromJSON(needs.prepare.outputs.versions) }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: qbittorrent/qBittorrent
+          ref: ${{ needs.prepare.outputs.sha }}
+          persist-credentials: false
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-actions
+          path: custom-ci
+
+      - name: Apply verified patch and select build
+        run: |
+          git apply --check custom-ci/custom.patch
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          git apply custom-ci/custom.patch
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Copy-Item "custom-ci/${{ matrix.version }}/action.yml" custom-ci/action.yml
+
+      - uses: ./custom-ci
+
+
+      - name: Archive test binaries and symbols
+        uses: actions/upload-artifact@v4
+        with:
+          name: rev6-test-${{ matrix.version }}
+          path: |
+            upload/qBittorrent/
+            qBittorrent-CI_Windows-x64_libtorrent-${{ matrix.version }}-setup.exe
+          retention-days: 7
+          if-no-files-found: error
+
+      - name: Test restored torrents in an isolated profile
+        run: python custom-ci/test-resume.py upload/qBittorrent/qbittorrent.exe
+
+      - name: Check selective uploads over loopback
+        run: |
+          $ErrorActionPreference = 'Stop'
+          foreach ($case in 'parts', 'existing', 'missing') {
+            python custom-ci/test-partfile.py upload/qBittorrent/qbittorrent.exe $case
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }

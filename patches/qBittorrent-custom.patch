@@ -204,7 +204,7 @@ index 000000000..a01667ec1
 +{
 +    using Version = Utils::Version<4, 3>;
 +    // Stamped by prepare-build.py for each upstream tag.
-+    inline constexpr int BUILD_REVISION = 5;
++    inline constexpr int BUILD_REVISION = 6;
 +    inline constexpr qint64 MAX_SIZE = 128 * 1024 * 1024;
 +
 +    struct Installer

@@ -1,0 +1,193 @@
+diff --git a/include/libtorrent/aux_/posix_storage.hpp b/include/libtorrent/aux_/posix_storage.hpp
+index ac626f3..bf8aba3 100644
+--- a/include/libtorrent/aux_/posix_storage.hpp
++++ b/include/libtorrent/aux_/posix_storage.hpp
+@@ -85,5 +85,5 @@ namespace aux {
+ 		void rename_file(file_index_t const index, std::string const& new_filename, storage_error& ec);
+ 
+-		status_t initialize(settings_interface const&, storage_error& ec);
++		status_t initialize(settings_interface const&, storage_error& ec, bool selection_only = false);
+ 
+ 	private:
+diff --git a/include/libtorrent/mmap_storage.hpp b/include/libtorrent/mmap_storage.hpp
+index e9b6127..4099339 100644
+--- a/include/libtorrent/mmap_storage.hpp
++++ b/include/libtorrent/mmap_storage.hpp
+@@ -100,5 +100,5 @@ namespace aux {
+ 		void release_files(storage_error&);
+ 		void delete_files(remove_flags_t options, storage_error&);
+-		status_t initialize(settings_interface const&, storage_error&);
++		status_t initialize(settings_interface const&, storage_error&, bool selection_only = false);
+ 		std::pair<status_t, std::string> move_storage(std::string save_path
+ 			, move_flags_t, storage_error&);
+diff --git a/src/mmap_disk_io.cpp b/src/mmap_disk_io.cpp
+index 78b34d2..1840629 100644
+--- a/src/mmap_disk_io.cpp
++++ b/src/mmap_disk_io.cpp
+@@ -1223,6 +1223,8 @@ TORRENT_EXPORT std::unique_ptr<disk_interface> mmap_disk_io_constructor(
+ 
+ 		// always initialize the storage
+-		auto const ret_flag = j->storage->initialize(m_settings, j->error);
++		bool const selection_only = bool(rd->flags & torrent_flags::no_verify_files);
++		auto const ret_flag = j->storage->initialize(m_settings, j->error, selection_only);
+ 		if (j->error) return status_t::fatal_disk_error | ret_flag;
++		if (selection_only) return status_t::no_error;
+ 
+ 		// we must call verify_resume() unconditionally of the setting below, in
+diff --git a/src/mmap_storage.cpp b/src/mmap_storage.cpp
+index 9d7ee1f..14e7b32 100644
+--- a/src/mmap_storage.cpp
++++ b/src/mmap_storage.cpp
+@@ -311,5 +311,5 @@ error_code translate_error(std::error_code const& err, bool const write)
+ 	}
+ 
+-	status_t mmap_storage::initialize(settings_interface const& sett, storage_error& ec)
++	status_t mmap_storage::initialize(settings_interface const& sett, storage_error& ec, bool const selection_only)
+ 	{
+ 		m_stat_cache.reserve(files().num_files());
+@@ -363,4 +363,7 @@ error_code translate_error(std::error_code const& err, bool const write)
+ 		}
+ 
++		// No file creation, resume validation or piece scan on a trusted resume.
++		if (selection_only) return status_t::no_error;
++
+ 		aux::initialize_storage(fs, m_save_path, m_stat_cache, m_file_priority
+ 			, [&sett, this](file_index_t const file_index, storage_error& e)
+@@ -559,6 +562,12 @@ error_code translate_error(std::error_code const& err, bool const write)
+ 				&& use_partfile(file_index))
+ 			{
+-				TORRENT_ASSERT(m_part_file);
+ 
++				if (!m_part_file)
++				{
++					ec.ec = error_code(boost::system::errc::io_error, generic_category());
++					ec.file(file_index);
++					ec.operation = operation_t::partfile_read;
++					return -1;
++				}
+ 				error_code e;
+ 				peer_request map = files().map_file(file_index, file_offset, 0);
+@@ -658,6 +667,12 @@ error_code translate_error(std::error_code const& err, bool const write)
+ 				&& use_partfile(file_index))
+ 			{
+-				TORRENT_ASSERT(m_part_file);
+ 
++				if (!m_part_file)
++				{
++					ec.ec = error_code(boost::system::errc::io_error, generic_category());
++					ec.file(file_index);
++					ec.operation = operation_t::partfile_write;
++					return -1;
++				}
+ 				error_code e;
+ 				peer_request map = files().map_file(file_index
+@@ -758,4 +773,11 @@ error_code translate_error(std::error_code const& err, bool const write)
+ 				&& use_partfile(file_index))
+ 			{
++				if (!m_part_file)
++				{
++					ec.ec = error_code(boost::system::errc::io_error, generic_category());
++					ec.file(file_index);
++					ec.operation = operation_t::partfile_read;
++					return -1;
++				}
+ 				error_code e;
+ 				peer_request map = files().map_file(file_index, file_offset, 0);
+@@ -843,4 +865,11 @@ error_code translate_error(std::error_code const& err, bool const write)
+ 			&& use_partfile(file_index))
+ 		{
++			if (!m_part_file)
++			{
++				error.ec = error_code(boost::system::errc::io_error, generic_category());
++				error.file(file_index);
++				error.operation = operation_t::partfile_read;
++				return -1;
++			}
+ 			error_code e;
+ 			peer_request map = files().map_file(file_index, file_offset, 0);
+diff --git a/src/posix_disk_io.cpp b/src/posix_disk_io.cpp
+index 99a74a4..9b8a8b5 100644
+--- a/src/posix_disk_io.cpp
++++ b/src/posix_disk_io.cpp
+@@ -305,6 +305,8 @@ namespace {
+ 			status_t const ret = [&]
+ 			{
+-				auto const ret_flag = st->initialize(m_settings, error);
++				bool const selection_only = bool(rd->flags & torrent_flags::no_verify_files);
++				auto const ret_flag = st->initialize(m_settings, error, selection_only);
+ 				if (error) return status_t::fatal_disk_error | ret_flag;
++				if (selection_only) return status_t::no_error;
+ 
+ 				bool const verify_success = st->verify_resume_data(*rd
+diff --git a/src/posix_storage.cpp b/src/posix_storage.cpp
+index 561e825..6429f11 100644
+--- a/src/posix_storage.cpp
++++ b/src/posix_storage.cpp
+@@ -183,6 +183,12 @@ namespace aux {
+ 				&& use_partfile(file_index))
+ 			{
+-				TORRENT_ASSERT(m_part_file);
+ 
++				if (!m_part_file)
++				{
++					ec.ec = error_code(boost::system::errc::io_error, generic_category());
++					ec.file(file_index);
++					ec.operation = operation_t::partfile_read;
++					return -1;
++				}
+ 				error_code e;
+ 				peer_request map = files().map_file(file_index, file_offset, 0);
+@@ -246,6 +252,12 @@ namespace aux {
+ 				&& use_partfile(file_index))
+ 			{
+-				TORRENT_ASSERT(m_part_file);
+ 
++				if (!m_part_file)
++				{
++					ec.ec = error_code(boost::system::errc::io_error, generic_category());
++					ec.file(file_index);
++					ec.operation = operation_t::partfile_write;
++					return -1;
++				}
+ 				error_code e;
+ 				peer_request map = files().map_file(file_index
+@@ -396,5 +408,5 @@ namespace aux {
+ 	}
+ 
+-	status_t posix_storage::initialize(settings_interface const&, storage_error& ec)
++	status_t posix_storage::initialize(settings_interface const&, storage_error& ec, bool const selection_only)
+ 	{
+ 		m_stat_cache.reserve(files().num_files());
+@@ -429,4 +441,7 @@ namespace aux {
+ 		}
+ 
++		// No file creation, resume validation or piece scan on a trusted resume.
++		if (selection_only) return status_t::no_error;
++
+ 		aux::initialize_storage(fs, m_save_path, m_stat_cache, m_file_priority
+ 			, [this](file_index_t const file_index, storage_error& e)
+diff --git a/src/torrent.cpp b/src/torrent.cpp
+index 9c617fa..5ff84ae 100644
+--- a/src/torrent.cpp
++++ b/src/torrent.cpp
+@@ -2075,5 +2075,7 @@ aux::vector<download_priority_t, piece_index_t> file_to_piece_prio(
+ #endif
+ 
+-		if (!m_add_torrent_params || !(m_add_torrent_params->flags & torrent_flags::no_verify_files))
++		// Selective torrents still need the fenced storage setup before peer I/O.
++		if (!m_add_torrent_params || !(m_add_torrent_params->flags & torrent_flags::no_verify_files)
++			|| std::find(m_file_priority.begin(), m_file_priority.end(), dont_download) != m_file_priority.end())
+ 		{
+ 			m_ses.disk_thread().async_check_files(
+@@ -8392,9 +8394,7 @@ namespace {
+ 		if (is_paused() || m_abort || m_graceful_pause_mode) return false;
+ 
+-		// if metadata are valid and we are either checking files or checking resume data without no_verify_files flag,
+-		// we don't want peers
++		// A pending storage setup must finish before peers can request data.
+ 		if ((m_state == torrent_status::checking_files
+-			|| (m_state == torrent_status::checking_resume_data
+-				&& !(m_add_torrent_params && m_add_torrent_params->flags & torrent_flags::no_verify_files)))
++			|| m_state == torrent_status::checking_resume_data)
+ 			&& valid_metadata())
+ 			return false;

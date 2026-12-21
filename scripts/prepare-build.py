@@ -138,11 +138,22 @@ def prepare(source: Path, tag: str, output: Path) -> list[str]:
     output.mkdir()
     (output / "custom.patch").write_bytes(content)
     for variant in variants:
+        version = variant["version"]
+        # Never silently ship an unreviewed libtorrent version without the fix.
+        dependency = ROOT / "patches" / f"libtorrent-{version}-selection.patch"
+        (output / dependency.name).write_bytes(dependency.read_bytes())
         values = {"libtorrent": variant, "config": configs[0]}
 
         # Resolve matrix values before serializing, including empty build flags.
         action = {"name": "Windows CI", "description": tag,
                   "runs": {"using": "composite", "steps": expand(steps, values)}}
+        install, = (s for s in action["runs"]["steps"] if s.get("name") == "Install libtorrent")
+        anchor = 'cd ${{ env.libtorrent_path }}'
+        if install["run"].count(anchor) != 1:
+            raise ValueError("Unexpected libtorrent build directory")
+        patch = f'"$env:GITHUB_WORKSPACE/custom-ci/{dependency.name}"'
+        install["run"] = install["run"].replace(
+            anchor, f"{anchor}\ngit apply --check {patch}\ngit apply {patch}")
         directory = output / variant["version"]
         directory.mkdir()
         (directory / "action.yml").write_text(yaml.safe_dump(action, sort_keys=False), encoding="utf-8")  # pyright: ignore[reportUnknownMemberType]

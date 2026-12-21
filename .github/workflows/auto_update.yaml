@@ -61,7 +61,7 @@ jobs:
           source "$RUNNER_TEMP/venv/bin/activate"
           pip install PyYAML==6.0.2
           versions=$(python scripts/prepare-build.py "${{ steps.release.outputs.tag }}")
-          cp scripts/test-resume.py windows-actions/
+          cp scripts/test-resume.py scripts/test-partfile.py windows-actions/
           echo "versions=$versions" >> "$GITHUB_OUTPUT"
           echo "sha=$(git -C upstream-source rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
@@ -105,6 +105,14 @@ jobs:
 
       - name: Test restored torrents in an isolated profile
         run: python custom-ci/test-resume.py upload/qBittorrent/qbittorrent.exe
+
+      - name: Check selective uploads over loopback
+        run: |
+          $ErrorActionPreference = 'Stop'
+          foreach ($case in 'parts', 'existing', 'missing') {
+            python custom-ci/test-partfile.py upload/qBittorrent/qbittorrent.exe $case
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
 
       - uses: actions/upload-artifact@v4
         with:

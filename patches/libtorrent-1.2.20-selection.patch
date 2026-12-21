@@ -1,0 +1,108 @@
+diff --git a/include/libtorrent/storage.hpp b/include/libtorrent/storage.hpp
+index e88b28f..31c10eb 100644
+--- a/include/libtorrent/storage.hpp
++++ b/include/libtorrent/storage.hpp
+@@ -132,6 +132,7 @@ namespace libtorrent {
+ 		//
+ 		// If an error occurs, ``storage_error`` should be set to reflect it.
+ 		virtual void initialize(storage_error& ec) = 0;
++		virtual void initialize_selection(storage_error& ec) { initialize(ec); }
+ 
+ 		// These functions should read and write the data in or to the given
+ 		// ``piece`` at the given ``offset``. It should read or write
+@@ -339,6 +340,7 @@ namespace libtorrent {
+ 		void release_files(storage_error& ec) override;
+ 		void delete_files(remove_flags_t options, storage_error& ec) override;
+ 		void initialize(storage_error& ec) override;
++		void initialize_selection(storage_error& ec) override;
+ 		status_t move_storage(std::string const& save_path
+ 			, move_flags_t flags, storage_error& ec) override;
+ 		bool verify_resume_data(add_torrent_params const& rd
+diff --git a/src/disk_io_thread.cpp b/src/disk_io_thread.cpp
+index fc866e3..d67522c 100644
+--- a/src/disk_io_thread.cpp
++++ b/src/disk_io_thread.cpp
+@@ -2574,6 +2574,12 @@ constexpr disk_job_flags_t disk_interface::cache_hit;
+ 
+ 		TORRENT_ASSERT(j->storage->files().piece_length() > 0);
+ 
++		if (rd->flags & torrent_flags::no_verify_files)
++		{
++			j->storage->initialize_selection(j->error);
++			return j->error ? status_t::fatal_disk_error : status_t::no_error;
++		}
++
+ 		// always initialize the storage
+ 		j->storage->initialize(j->error);
+ 		if (j->error) return status_t::fatal_disk_error;
+diff --git a/src/storage.cpp b/src/storage.cpp
+index 8915efa..e5b72e3 100644
+--- a/src/storage.cpp
++++ b/src/storage.cpp
+@@ -230,7 +230,7 @@ namespace libtorrent {
+ 		m_use_partfile[index] = b;
+ 	}
+ 
+-	void default_storage::initialize(storage_error& ec)
++	void default_storage::initialize_selection(storage_error&)
+ 	{
+ 		m_stat_cache.reserve(files().num_files());
+ 
+@@ -271,7 +271,12 @@ namespace libtorrent {
+ 				need_partfile();
+ 			}
+ 		}
++	}
+ 
++	void default_storage::initialize(storage_error& ec)
++	{
++		initialize_selection(ec);
++		file_storage const& fs = files();
+ 		// first, create all missing directories
+ 		std::string last_path;
+ 		for (auto const file_index : fs.file_range())
+@@ -546,7 +551,13 @@ namespace libtorrent {
+ 				&& m_file_priority[file_index] == dont_download
+ 				&& use_partfile(file_index))
+ 			{
+-				TORRENT_ASSERT(m_part_file);
++				if (!m_part_file)
++				{
++					ec.ec = error_code(boost::system::errc::io_error, generic_category());
++					ec.file(file_index);
++					ec.operation = operation_t::partfile_read;
++					return -1;
++				}
+ 
+ 				error_code e;
+ 				peer_request map = files().map_file(file_index
+@@ -610,7 +621,13 @@ namespace libtorrent {
+ 				&& m_file_priority[file_index] == dont_download
+ 				&& use_partfile(file_index))
+ 			{
+-				TORRENT_ASSERT(m_part_file);
++				if (!m_part_file)
++				{
++					ec.ec = error_code(boost::system::errc::io_error, generic_category());
++					ec.file(file_index);
++					ec.operation = operation_t::partfile_write;
++					return -1;
++				}
+ 
+ 				error_code e;
+ 				peer_request map = files().map_file(file_index
+diff --git a/src/torrent.cpp b/src/torrent.cpp
+index a01018b..cdcfe59 100644
+--- a/src/torrent.cpp
++++ b/src/torrent.cpp
+@@ -2087,7 +2087,9 @@ bool is_downloading_state(int const st)
+ 		m_outstanding_check_files = true;
+ #endif
+ 
+-		if (!m_add_torrent_params || !(m_add_torrent_params->flags & torrent_flags::no_verify_files))
++		// Selective torrents still need the fenced storage setup before peer I/O.
++		if (!m_add_torrent_params || !(m_add_torrent_params->flags & torrent_flags::no_verify_files)
++			|| std::find(m_file_priority.begin(), m_file_priority.end(), dont_download) != m_file_priority.end())
+ 		{
+ 			m_ses.disk_thread().async_check_files(
+ 				m_storage, m_add_torrent_params ? m_add_torrent_params.get() : nullptr
