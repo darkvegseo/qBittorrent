@@ -1,7 +1,6 @@
 name: Rev 6 isolated Windows tests
 on:
-  push:
-    branches: [dev/rev6-partfile]
+  workflow_call:
 permissions:
   contents: read
 jobs:

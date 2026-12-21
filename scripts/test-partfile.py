@@ -130,6 +130,11 @@ for cycle in range(2):
                 ok=False
             assert ok==(mode!='missing')
             n+=1
+            if n%100==0:
+                rows=json.loads(api('torrents/info'))
+                active=sum(t['progress']==1 and t['state'] in ('forcedUP','uploading','stalledUP') for t in rows)
+                print('elapsed',round(time.monotonic()-start,1),'blocks',n,'active',active,flush=True)
+                assert active==min(count,650) and len(rows)==count
             if time.monotonic()>=until: break
             time.sleep(.15)
         time.sleep(1)
@@ -138,7 +143,7 @@ for cycle in range(2):
     finally:
         if proc.poll() is None:
             try: api('app/shutdown',True)
-            except OSError: pass
+            except (OSError, RuntimeError): proc.terminate()
         print('exit',hex(proc.wait(timeout=30)&0xffffffff),flush=True)
         assert proc.returncode==0
     if mode=='missing': break

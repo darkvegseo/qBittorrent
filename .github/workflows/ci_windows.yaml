@@ -6,6 +6,7 @@ on:
   push:
     branches:
       - manual-hash-check-stable
+      - dev/rev6-partfile
 
 permissions: {}
 
@@ -14,7 +15,14 @@ concurrency:
   cancel-in-progress: ${{ github.head_ref != '' }}
 
 jobs:
+  rev6:
+    if: github.ref == 'refs/heads/dev/rev6-partfile'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/rev6_test.yaml
+
   ci:
+    if: github.ref != 'refs/heads/dev/rev6-partfile'
     name: Build (${{ matrix.libtorrent.version }}, ${{ matrix.config.arch }})
     runs-on: ${{ matrix.config.os }}
     permissions:

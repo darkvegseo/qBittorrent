@@ -51,6 +51,19 @@ index 39b201e00..1e5e928c0 100644
 
          int m_downloadLimit = 0;
          int m_uploadLimit = 0;
+diff --git a/src/base/http/requestparser.cpp b/src/base/http/requestparser.cpp
+index a64d54089..ed7c0c93a 100644
+--- a/src/base/http/requestparser.cpp
++++ b/src/base/http/requestparser.cpp
+@@ -52,7 +52,7 @@ using QStringPair = std::pair<QString, QString>;
+ 
+ namespace
+ {
+-    const QByteArray EOH = CRLF.repeated(2);
++    const QByteArray EOH = QByteArrayLiteral("\r\n\r\n");
+ 
+     bool isDigit(const char c)
+     {
 diff --git a/src/base/net/downloadmanager.cpp b/src/base/net/downloadmanager.cpp
 index cf48915ae..1f02b192c 100644
 --- a/src/base/net/downloadmanager.cpp
