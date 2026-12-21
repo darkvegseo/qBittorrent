@@ -1,6 +1,7 @@
 """Offline checks. Run with Python, PyYAML and the release-5.3.1 tag available."""
 
 import hashlib
+import os
 import runpy
 import subprocess  # nosec B404
 import tempfile
@@ -101,10 +102,18 @@ class BuildTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             source = Path(directory) / "source"
             output = Path(directory) / "actions"
-            # Only clone the local fixture and check out the fixed test tag.
-            subprocess.run(["git", "clone", "--quiet", "--shared", "--no-checkout",
-                            str(HERE.parent), str(source)], check=True)  # nosec B603, B607
-            subprocess.run(["git", "checkout", "--quiet", "--detach", TAG], cwd=source, check=True)  # nosec B603, B607
+            # CI checks out upstream separately. Offline runs can use a local tagged checkout.
+            upstream = Path(os.environ.get("QBT_UPSTREAM_SOURCE", HERE.parent)).resolve(strict=True)
+            ref = f"refs/tags/{TAG}"
+            subprocess.run(["git", "init", "--quiet", str(source)], check=True)  # nosec B603, B607
+            subprocess.run(["git", "fetch", "--quiet", "--depth=1", "--no-tags", str(upstream), f"{ref}:{ref}"],
+                           cwd=source, check=True)  # nosec B603, B607
+            commit = subprocess.check_output(
+                ["git", "rev-parse", "--verify", f"{ref}^{{commit}}"],
+                cwd=source, text=True).strip()  # nosec B603, B607
+            self.assertEqual(commit, "f3cfbccd42dc07e7aa174b525f6d6dfd2d0595a0")
+            subprocess.run(["git", "checkout", "--quiet", "--detach", commit],
+                           cwd=source, check=True)  # nosec B603, B607
             versions = prepare(source, TAG, output)
             self.assertCountEqual(versions, ["2.1.2", "2.0.15", "1.2.20"])
             for version in versions:
