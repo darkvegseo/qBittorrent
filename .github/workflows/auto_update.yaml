@@ -109,7 +109,7 @@ jobs:
       - name: Check selective uploads over loopback
         run: |
           $ErrorActionPreference = 'Stop'
-          foreach ($case in 'parts', 'existing', 'missing') {
+          foreach ($case in 'parts', 'existing', 'missing', 'write') {
             python custom-ci/test-partfile.py upload/qBittorrent/qbittorrent.exe $case
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
           }

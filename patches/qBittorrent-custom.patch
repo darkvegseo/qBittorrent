@@ -1,3 +1,18 @@
+diff --git a/src/base/bittorrent/customstorage.cpp b/src/base/bittorrent/customstorage.cpp
+index 9da7d2b34..c44582044 100644
+--- a/src/base/bittorrent/customstorage.cpp
++++ b/src/base/bittorrent/customstorage.cpp
+@@ -30,2 +30,3 @@
+ 
++#include <libtorrent/add_torrent_params.hpp>
+ #include <libtorrent/download_priority.hpp>
+@@ -155,3 +156,5 @@ void CustomDiskIOThread::async_check_files(lt::storage_index_t storage, const lt
+ {
+-    handleCompleteFiles(storage, m_storageData[storage].savePath);
++    // Trusted resume only sets up part-file routing. Leave completed names untouched.
++    if (!resume_data || !(resume_data->flags & lt::torrent_flags::no_verify_files))
++        handleCompleteFiles(storage, m_storageData[storage].savePath);
+     m_nativeDiskIO->async_check_files(storage, resume_data, std::move(links), std::move(handler));
 diff --git a/src/base/bittorrent/sessionimpl.cpp b/src/base/bittorrent/sessionimpl.cpp
 index a20368730..a8ced2239 100644
 --- a/src/base/bittorrent/sessionimpl.cpp
@@ -55,15 +70,11 @@ diff --git a/src/base/http/requestparser.cpp b/src/base/http/requestparser.cpp
 index a64d54089..ed7c0c93a 100644
 --- a/src/base/http/requestparser.cpp
 +++ b/src/base/http/requestparser.cpp
-@@ -52,7 +52,7 @@ using QStringPair = std::pair<QString, QString>;
- 
- namespace
+@@ -54,3 +54,3 @@ namespace
  {
 -    const QByteArray EOH = CRLF.repeated(2);
 +    const QByteArray EOH = QByteArrayLiteral("\r\n\r\n");
  
-     bool isDigit(const char c)
-     {
 diff --git a/src/base/net/downloadmanager.cpp b/src/base/net/downloadmanager.cpp
 index cf48915ae..1f02b192c 100644
 --- a/src/base/net/downloadmanager.cpp
